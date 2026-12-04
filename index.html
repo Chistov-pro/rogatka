@@ -71,8 +71,16 @@
   .header-actions{display:flex;align-items:center;gap:10px;}
   .header-action-item{display:flex;align-items:center;gap:7px;padding:8px 12px;border-radius:10px;font-family:inherit;font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;color:var(--text);background:none;border:1px solid var(--line);cursor:pointer;transition:all .25s ease;}
   .header-action-item:hover{background:var(--frost);border-color:var(--ice-light);color:var(--ice-dark);}
-  .header-action-item img{height:20px;width:auto;display:block;}
+  .header-messengers{display:flex;align-items:center;gap:3px;padding:2px 4px 2px 10px;border:1px solid var(--line);border-radius:10px;font-size:12px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;white-space:nowrap;}
+  .header-messengers span{margin-right:3px;}
+  .header-messenger{display:grid;place-items:center;width:34px;height:32px;border-radius:7px;transition:background .25s ease;}
+  .header-messenger img{width:18px;height:18px;object-fit:contain;}
+  .header-messenger img[src="logo/Telegram.png"]{width:24px;height:24px;}
+  .header-messenger img[src="logo/WA.png"]{width:26px;height:26px;}
+  .header-messenger:hover,.header-messenger:focus-visible{background:var(--frost);}
+  .header-messenger:focus-visible{outline:2px solid var(--ice-dark);outline-offset:-2px;}
   .header-action-item svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+  .mobile-header-contacts{display:none;}
   .menu-toggle{display:none;flex-direction:column;justify-content:center;align-items:center;gap:5px;width:42px;height:42px;background:transparent;border:none;cursor:pointer;padding:0;flex-shrink:0;z-index:1100;}
   .menu-toggle span{display:block;height:2.5px;width:22px;background:var(--text);border-radius:3px;transition:all .3s ease;}
   .menu-toggle.active span:nth-child(1){transform:translateY(7.5px) rotate(45deg);}
@@ -247,6 +255,7 @@
   .footer-phone{font-family:var(--font-accent);font-size:22px;font-weight:700;color:#fff;line-height:1.1;}
   .footer-addr{font-size:13.5px;color:#C7D8E5;line-height:1.45;}
   .footer-note-btn{display:inline-flex;align-items:center;justify-content:center;padding:12px 22px;border-radius:999px;border:1px solid var(--ice-light);color:var(--ice-light);font-size:13px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;transition:background .25s ease,color .25s ease;}
+  button.footer-note-btn{background:transparent;font-family:inherit;line-height:inherit;cursor:pointer;}
   .footer-note-btn:hover{background:var(--ice);color:#fff;}
   .footer-mail{font-size:14px;color:var(--ice-light);}
   .footer-bottom{margin-top:40px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;font-size:12.5px;color:#8AA4B8;}
@@ -373,8 +382,33 @@
     .chooser-card .btn{margin-top:10px;}
   }
 
+  @media (1080px < width <= 1180px){
+    .header .container{gap:10px;}
+    .nav-menu{gap:4px;}
+    .nav-menu a{padding-inline:6px;}
+    .header-actions{gap:6px;}
+  }
+
   /* ПЛАНШЕТ / МОБИЛЬНЫЙ */
   @media (max-width:1080px){
+    :root{--header-first-row:clamp(64px,9vh,84px);--header-contact-row:45px;--header-height:calc(var(--header-first-row) + var(--header-contact-row));}
+    .header{flex-direction:column;}
+    .header > .container{height:calc(var(--header-first-row) - 1px);flex:none;}
+    .mobile-header-contacts{display:flex;align-items:center;justify-content:space-between;width:100%;height:var(--header-contact-row);flex:none;padding-inline:var(--container-padding);border-top:1px solid var(--line);}
+    .mobile-header-contact{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;border-radius:10px;}
+    .mobile-header-messengers{display:flex;align-items:center;gap:clamp(0px,calc((100vw - 320px) / 10),6px);}
+    .mobile-header-icon,.mobile-header-phone-capsule{height:34px;background:#D6E1EB;}
+    .mobile-header-icon{display:grid;place-items:center;width:34px;border-radius:50%;}
+    .mobile-header-icon img{width:19px;height:19px;object-fit:contain;}
+    .mobile-header-icon img[src="logo/Telegram.png"]{width:26px;height:26px;transform:translateX(.5px);}
+    .mobile-header-icon img[src="logo/WA.png"]{width:28px;height:28px;}
+    .mobile-header-contact:hover,.mobile-header-contact:focus-visible{background:var(--frost);}
+    .mobile-header-contact:focus-visible{outline:2px solid var(--ice-dark);outline-offset:-2px;}
+    .mobile-header-phone{width:auto;white-space:nowrap;font-size:14px;font-weight:700;}
+    .mobile-header-phone-capsule{display:flex;align-items:center;gap:6px;padding-inline:8px;border-radius:999px;}
+    .mobile-header-phone svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+    .mobile-nav{top:var(--header-height);padding-top:64px;}
+    #order,#faq{scroll-margin-top:calc(var(--header-height) + 18px);}
     .nav-menu{display:none;}.header-actions{display:none;}.menu-toggle{display:flex;}.mobile-nav{display:flex;}
     .header-brand .hb-title{font-size:17px;}
     .header-brand .hb-sub{font-size:9.5px;letter-spacing:.08em;}
@@ -483,6 +517,29 @@
   .trust-grid .mat-card h3{margin-bottom:10px;}
   .trust-grid a{text-decoration:underline;color:var(--ice-dark);}
   @media(max-width:760px){.trust-grid{grid-template-columns:1fr;}}
+  html:has(.contact-dialog[open]){overflow:hidden;}
+  .contact-dialog{position:fixed;inset:0;margin:auto;width:min(380px,calc(100% - 32px));max-height:calc(100% - 32px);max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain;border:0;border-radius:var(--radius);background:var(--text);color:#fff;box-shadow:0 20px 60px rgba(0,0,0,.35);}
+  .contact-dialog::backdrop{background:rgba(7,22,38,.68);}
+  .contact-dialog[open]{animation:contact-appear .2s ease-out;}
+  .contact-dialog[open]::backdrop{animation:contact-fade .2s ease-out;}
+  .contact-dialog-content{position:relative;padding:22px;}
+  .contact-dialog h2{padding-right:36px;font-size:22px;line-height:1.25;}
+  .contact-dialog p{margin:8px 0 16px;color:#c5d8e9;font-size:14px;}
+  .contact-dialog-close{position:absolute;top:8px;right:8px;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:inherit;font:inherit;font-size:26px;cursor:pointer;}
+  .contact-dialog-links{display:grid;gap:8px;}
+  .contact-dialog-links a{display:flex;align-items:center;gap:12px;padding:8px 12px;border:1px solid #37526a;border-radius:12px;background:#1a344b;font-weight:700;}
+  .contact-dialog-links a:hover,.contact-dialog-close:hover{background:#284963;}
+  .contact-dialog :focus-visible{outline:2px solid var(--ice-light);outline-offset:2px;}
+  .contact-dialog-icon{display:grid;place-items:center;flex:0 0 32px;height:32px;border-radius:50%;}
+  .contact-dialog-icon img{width:24px;filter:brightness(0) invert(1);}
+  .contact-dialog-tg{background:#229ed9;}
+  .contact-dialog-wa{background:#12854e;}
+  .contact-dialog-max{background:linear-gradient(135deg,#00a6ff,#7448ff);}
+  @keyframes contact-appear{from{opacity:0;transform:translateY(8px);}}
+  @keyframes contact-fade{from{opacity:0;}}
+  @media(prefers-reduced-motion:reduce){
+    .contact-dialog[open],.contact-dialog[open]::backdrop{animation:none;}
+  }
 </style>
 </head>
 <body>
@@ -502,15 +559,26 @@
       <a href="#faq">Вопросы</a>
     </nav>
     <div class="header-actions">
-      <a href="https://max.ru/u/f9LHodD0cOLiLQxALDD88o6L8XCD14FWQlPVTH_J8rmgT9sYYdNVJjuifXg" class="header-action-item" target="_blank" rel="noreferrer noopener">
-        <img src="logo/Max_dark.png" alt="MAX"><span>Написать</span>
-      </a>
+      <div class="header-messengers" role="group" aria-labelledby="headerMessengerLabel">
+        <span id="headerMessengerLabel">Написать</span>
+        <a href="https://max.ru/u/f9LHodD0cOLiLQxALDD88o6L8XCD14FWQlPVTH_J8rmgT9sYYdNVJjuifXg" class="header-messenger" target="_blank" rel="noreferrer noopener" title="MAX" aria-label="MAX"><img src="logo/Max_dark.png" width="18" height="18" alt=""></a>
+        <a href="https://t.me/V_CHISTOV" class="header-messenger" target="_blank" rel="noreferrer noopener" title="Telegram" aria-label="Telegram"><img src="logo/Telegram.png" width="18" height="18" alt=""></a>
+        <a href="https://wa.me/79296215215" class="header-messenger" target="_blank" rel="noreferrer noopener" title="WhatsApp" aria-label="WhatsApp"><img src="logo/WA.png" width="18" height="18" alt=""></a>
+      </div>
       <a href="tel:+79296215215" class="header-action-item">
         <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
         <span>+7 929 621 52 15</span>
       </a>
     </div>
     <button class="menu-toggle" id="menuToggle" aria-label="Меню" aria-expanded="false"><span></span><span></span><span></span></button>
+  </div>
+  <div class="mobile-header-contacts" role="group" aria-label="Контакты">
+    <div class="mobile-header-messengers">
+      <a class="mobile-header-contact" href="https://max.ru/u/f9LHodD0cOLiLQxALDD88o6L8XCD14FWQlPVTH_J8rmgT9sYYdNVJjuifXg" target="_blank" rel="noreferrer noopener" title="MAX" aria-label="MAX"><span class="mobile-header-icon"><img src="logo/Max_dark.png" alt="" width="24" height="24"></span></a>
+      <a class="mobile-header-contact" href="https://t.me/V_CHISTOV" target="_blank" rel="noreferrer noopener" title="Telegram" aria-label="Telegram"><span class="mobile-header-icon"><img src="logo/Telegram.png" alt="" width="24" height="24"></span></a>
+      <a class="mobile-header-contact" href="https://wa.me/79296215215" target="_blank" rel="noreferrer noopener" title="WhatsApp" aria-label="WhatsApp"><span class="mobile-header-icon"><img src="logo/WA.png" alt="" width="24" height="24"></span></a>
+    </div>
+    <a class="mobile-header-contact mobile-header-phone" href="tel:+79296215215"><span class="mobile-header-phone-capsule"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg><span>+7 929 621 52 15</span></span></a>
   </div>
 </header>
 
@@ -894,7 +962,7 @@
       <div class="footer-col">
         <div class="footer-contacts">
           <a href="tel:+79296215215" class="footer-phone">+7 929 621 52 15</a>
-          <span class="footer-note-btn">Связаться</span>
+          <button type="button" class="footer-note-btn" id="contactDialogTrigger" aria-haspopup="dialog" aria-controls="contactDialog">Связаться</button>
           <a href="mailto:chistov_pro@mail.ru" class="footer-mail">chistov_pro@mail.ru</a>
           <div class="footer-addr">г. Электросталь, Пионерская 24</div>
         </div>
@@ -912,6 +980,19 @@
     </div>
   </div>
 </footer>
+
+<dialog class="contact-dialog" id="contactDialog" aria-labelledby="contactDialogTitle" aria-describedby="contactDialogHint">
+  <div class="contact-dialog-content">
+    <button type="button" class="contact-dialog-close" aria-label="Закрыть" autofocus>×</button>
+    <h2 id="contactDialogTitle">Связаться с нами</h2>
+    <p id="contactDialogHint">Выберите удобный мессенджер</p>
+    <div class="contact-dialog-links">
+      <a href="https://t.me/V_CHISTOV" target="_blank" rel="noreferrer noopener"><span class="contact-dialog-icon contact-dialog-tg"><img src="logo/Telegram.png" alt="" width="24" height="24" loading="lazy"></span>Telegram</a>
+      <a href="https://wa.me/79296215215" target="_blank" rel="noreferrer noopener"><span class="contact-dialog-icon contact-dialog-wa"><img src="logo/WA.png" alt="" width="24" height="24" loading="lazy"></span>WhatsApp</a>
+      <a href="https://max.ru/u/f9LHodD0cOLiLQxALDD88o6L8XCD14FWQlPVTH_J8rmgT9sYYdNVJjuifXg" target="_blank" rel="noreferrer noopener"><span class="contact-dialog-icon contact-dialog-max"><img src="logo/Max_white.png" alt="" width="24" height="24" loading="lazy"></span>MAX</a>
+    </div>
+  </div>
+</dialog>
 
 <a href="tel:+79296215215" class="float-phone" id="floatPhone" aria-label="Позвонить">
   <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
@@ -961,6 +1042,14 @@
   </div>
 </div>
 
+<script>
+  const contactDialog = document.getElementById('contactDialog');
+  document.getElementById('contactDialogTrigger').addEventListener('click', () => contactDialog.showModal());
+  contactDialog.querySelector('.contact-dialog-close').addEventListener('click', () => contactDialog.close());
+  contactDialog.addEventListener('click', (event) => {
+    if (event.target === contactDialog) contactDialog.close();
+  });
+</script>
 <script>
 (function(){
   'use strict';
