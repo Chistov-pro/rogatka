@@ -6,9 +6,10 @@
   const productionEnabled = false;
   const productionHost = 'xn--80addhrlzphp.xn--p1ai';
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  const production = productionEnabled && location.protocol === 'https:' &&
+  const productionOrigin = location.protocol === 'https:' &&
     location.hostname === productionHost && location.port === '';
-  if (!loopback && !production) return;
+  if (!loopback && !productionOrigin) return;
+  const withdrawalMarker = '#analytics-disabled';
   const panel = document.querySelector('#analytics-consent');
   const settings = document.querySelector('#analytics-settings');
   const viewed = new Set();
@@ -18,6 +19,7 @@
   }
   let choice;
   try { choice = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+  if (location.hash === withdrawalMarker) choice = 'rejected';
   let initialized = false;
   let tag = null;
   let ready = false;
@@ -30,6 +32,7 @@
       }
       return;
     }
+    if (!productionEnabled || !productionOrigin) return;
     // The SDK can inspect the document independently of the init parameters.
     // Refuse ambiguous inputs until a separately approved attribution design exists.
     if (tag || window.ym || document.referrer ||
@@ -76,10 +79,10 @@
       // If persistence fails, a fragment blocks reactivation on the reload.
       try {
         if (localStorage.getItem(key) === 'accepted') {
-          history.replaceState(null, '', location.pathname + '#analytics-disabled');
+          history.replaceState(null, '', location.pathname + location.search + withdrawalMarker);
         }
       } catch {
-        history.replaceState(null, '', location.pathname + '#analytics-disabled');
+        history.replaceState(null, '', location.pathname + location.search + withdrawalMarker);
       }
       location.reload();
     }
@@ -141,7 +144,7 @@
     observer?.disconnect();
     if (choice === 'accepted') {
       startCounter();
-      document.querySelectorAll('.price-card').forEach(card => {
+      if (loopback || productionEnabled) document.querySelectorAll('.price-card').forEach(card => {
         const product = modelOf(card);
         if (products.has(product) && !viewed.has(product)) observer?.observe(card);
       });
@@ -160,7 +163,12 @@
     const button = event.target.closest('button[data-consent]');
     if (!button) return;
     choice = button.dataset.consent;
-    try { localStorage.setItem(key, choice); } catch { /* Keep the choice for this page. */ }
+    try {
+      localStorage.setItem(key, choice);
+      if (location.hash === withdrawalMarker) {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    } catch { /* Keep the choice for this page. */ }
     applyChoice();
     settings.focus();
   });
@@ -168,7 +176,7 @@
     if (event.key !== key && event.key !== null) return;
     try {
       if (event.storageArea !== localStorage) return;
-      choice = localStorage.getItem(key);
+      choice = location.hash === withdrawalMarker ? 'rejected' : localStorage.getItem(key);
     } catch { return; }
     applyChoice();
   });
