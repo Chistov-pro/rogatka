@@ -1,6 +1,38 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {allowed, routeShape, evidence, decodeSafe, redirectSummary} = require('./metrika-live.cjs');
+const {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata} = require('./metrika-live.cjs');
+
+test('confirmed product route requires POST, exact goal and approved model', () => {
+  const endpoint = 'https://mc.yandex.ru/watch/115158814/1';
+  const payload = (product, goal = 'product_view') => new URLSearchParams({
+    'page-url': 'goal://127.0.0.1:3019/' + goal,
+    'site-info': JSON.stringify({product})
+  }).toString();
+  for (const model of ['side:plastik', 'side:fanera', 'vertical:plastik', 'vertical:fanera']) {
+    assert.ok(allowed(new URL(endpoint), 'POST', payload(model)));
+    assert.ok(allowed(new URL(endpoint + '?' + payload(model)), 'POST'));
+  }
+  for (const href of [endpoint + '/', endpoint + '0', endpoint.replace('/1', '/2'),
+    endpoint.replace('115158814', '114697939'), endpoint.replace('.ru', '.com'),
+    endpoint.replace('https:', 'http:')]) {
+    assert.equal(allowed(new URL(href), 'POST', payload('side:plastik')), false, href);
+  }
+  assert.equal(allowed(new URL(endpoint), 'GET', payload('side:plastik')), false);
+  for (const body of ['', payload('unknown'), payload('side:plastik', 'request_offer'),
+    payload('side:plastik') + '&site-info=%7B%7D',
+    payload('side:plastik').replace('site-info=', 'other='), 'site-info=%ZZ']) {
+    assert.equal(allowed(new URL(endpoint), 'POST', body), false);
+  }
+});
+
+test('cookie metadata omits value and distinguishes session expiration', () => {
+  const cookie = {name: '_ym_uid', domain: '127.0.0.1', path: '/', value: 'secret'};
+  assert.deepEqual(cookieMetadata({...cookie, expires: -1}), {
+    name: '_ym_uid', domain: '127.0.0.1', path: '/', expiresAt: null, session: true
+  });
+  assert.equal(cookieMetadata({...cookie, expires: 1800000000}).expiresAt,
+    new Date(1800000000000).toISOString());
+});
 
 test('only exact HTTPS routes and methods for designated counter', () => {
   const origin = 'https://mc.yandex.ru';

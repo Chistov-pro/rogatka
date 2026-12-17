@@ -9,10 +9,12 @@ const root = path.join(__dirname, '..');
 const key = 'chistov.analytics-consent.v1';
 const markers = ['qa-mail-marker', 'qa-phone-marker', 'qa-message-marker'];
 const sdk = 'https://mc.yandex.ru/metrika/tag.js?id=' + id;
-const allowed = (url, method) => !url.username && !url.password && !url.hash &&
+const allowed = (url, method, body = '') => !url.username && !url.password && !url.hash &&
   ((method === 'GET' && url.href === sdk) ||
    (['GET', 'POST'].includes(method) && url.origin === 'https://mc.yandex.ru' &&
-    url.pathname === '/watch/' + id));
+    url.pathname === '/watch/' + id) ||
+   (method === 'POST' && url.origin === 'https://mc.yandex.ru' &&
+    url.pathname === '/watch/' + id + '/1' && verifiedView(url, body)));
 const goals = ['product_view', 'request_offer', 'phone_click', 'telegram_click',
   'whatsapp_click', 'max_click', 'email_click'];
 const models = ['side:plastik', 'side:fanera', 'vertical:plastik', 'vertical:fanera'];
@@ -29,6 +31,25 @@ function evidence(payload) {
     goals: goals.filter(goal => payload.includes(goal)),
     models: models.filter(model => payload.includes(model))
   };
+}
+
+function verifiedView(url, body) {
+  const fields = new URLSearchParams(body);
+  const info = [...url.searchParams.getAll('site-info'), ...fields.getAll('site-info')];
+  if (info.length !== 1) return false;
+  const pageUrls = [...url.searchParams.getAll('page-url'), ...fields.getAll('page-url')];
+  if (pageUrls.length !== 1 || !/^goal:\/\/[^?#]+\/product_view$/.test(decodeSafe(pageUrls[0]))) return false;
+  try {
+    const data = JSON.parse(info[0]);
+    return data !== null && typeof data === 'object' && !Array.isArray(data) &&
+      models.includes(data.product);
+  } catch { return false; }
+}
+
+function cookieMetadata(cookie) {
+  return {name: cookie.name, domain: cookie.domain, path: cookie.path,
+    expiresAt: cookie.expires > 0 ? new Date(cookie.expires * 1000).toISOString() : null,
+    session: cookie.expires === -1};
 }
 
 function redirectSummary(locationHeader, from) {
@@ -51,7 +72,8 @@ async function main() {
     let phase = 'before-consent';
     const snapshot = async () => {
       const cookies = await context.cookies(origin);
-      return {analytics: cookies.filter(c => analyticsCookie.test(c.name)).length,
+      const analytics = cookies.filter(c => analyticsCookie.test(c.name));
+      return {analytics: analytics.length, metadata: analytics.map(cookieMetadata),
         other: cookies.filter(c => !analyticsCookie.test(c.name)).length};
     };
     const preview = fs.readFileSync(path.join(root, 'analytics.js'), 'utf8')
@@ -74,10 +96,11 @@ async function main() {
         }
         return route.abort();
       }
-      const payload = decodeSafe(request.url() + '\n' + (request.postData() || ''));
+      const body = request.postData() || '';
+      const payload = decodeSafe(request.url() + '\n' + body);
       const inspection = payload + '\n' + decodeSafe(JSON.stringify(await request.allHeaders()));
       const leaked = markers.filter(marker => inspection.includes(marker));
-      const permitted = allowed(url, request.method());
+      const permitted = allowed(url, request.method(), body);
       const row = {phase, host: url.hostname, endpoint: routeShape(url), method: request.method(),
         queryKeys: [...url.searchParams.keys()].filter(k => /^[a-z0-9_-]{1,32}$/i.test(k)),
         hasSiteInfo: /(?:^|[?&\n])site-info=/.test(payload),
@@ -86,6 +109,7 @@ async function main() {
       if (leaked.length && (url.hostname === 'mc.yandex.ru' || permitted)) violations.push(row);
       if (!permitted || leaked.length) {
         row.result = 'blocked';
+        row.blockReason = leaked.length ? 'marker' : 'outside-allowlist';
         return route.abort();
       }
       try {
@@ -184,7 +208,9 @@ async function main() {
       assert.ok(Object.values(checks.models).every(x => x.attempts === 1 && x.http2xx === 1),
         'Expected one confirmed network attempt per model');
     } finally {
-      console.log(JSON.stringify({checks, requests: rows}, null, 2));
+      const blockedBackground = rows.filter(row => row.result === 'blocked' &&
+        row.goals.length === 0 && /(?:^|\.)(?:yandex\.(?:ru|com)|yastatic\.net)$/.test(row.host));
+      console.log(JSON.stringify({checks, blockedBackground, requests: rows}, null, 2));
     }
   } finally { await browser.close(); }
 }
@@ -204,7 +230,7 @@ function ok(row) {
   return Number.isInteger(row.result) && row.result >= 200 && row.result < 300;
 }
 
-module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary};
+module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata};
 if (require.main === module) {
   main().catch(error => {
     console.error(error.message);
