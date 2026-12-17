@@ -87,6 +87,29 @@ test('unsafe context and unavailable storage fail closed', () => {
   }
 });
 
+test('attribution matrix: direct and clean internal only, no raw source in init', () => {
+  const cases = [
+    ['direct', {}, true],
+    ['internal anchor', {hash: '#prices', referrer: origin + '/privacy.html'}, true],
+    ['UTM campaign', {query: '?utm_source=yandex&utm_medium=cpc&utm_campaign=synthetic'}, false],
+    ['UTM with arbitrary field', {query: '?utm_campaign=synthetic&utm_content=qa-private-marker'}, false],
+    ['yclid', {query: '?yclid=1234567890'}, false],
+    ['organic Yandex', {referrer: 'https://yandex.ru/search/?text=qa-private-marker'}, false],
+    ['organic Google', {referrer: 'https://www.google.com/'}, false],
+    ['internal source with query', {referrer: origin + '/?utm_campaign=synthetic'}, false]
+  ];
+  for (const [label, opts, permitted] of cases) {
+    const h = harness(opts);
+    h.choose('accepted');
+    assert.equal(h.scripts.length, Number(permitted), label);
+    if (!permitted) continue;
+    h.load();
+    const params = h.calls[0][2];
+    assert.equal(params.url, origin + '/', label);
+    assert.equal(params.referrer, '', label);
+  }
+});
+
 test('reaccept after reload and emit only fixed contact goal names', () => {
   const h = harness({saved: 'rejected', referrer: origin + '/'});
   assert.equal(h.scripts.length, 0);

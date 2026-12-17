@@ -1,6 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata} = require('./metrika-live.cjs');
+const {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata,
+  resourceFingerprint} = require('./metrika-live.cjs');
+
+test('resource grouping distinguishes hidden paths without exposing them', () => {
+  const url = value => new URL('https://mc.yandex.ru/metrika/' + value);
+  const key = Buffer.alloc(32, 1);
+  const first = resourceFingerprint(url('resource-a?fixture=secret'), key);
+  assert.match(first, /^[a-f0-9]{16}$/);
+  assert.equal(first, resourceFingerprint(url('resource-a'), key));
+  assert.notEqual(first, resourceFingerprint(url('resource-b'), key));
+  assert.notEqual(first, resourceFingerprint(url('resource-a'), Buffer.alloc(32, 2)));
+});
 
 test('confirmed product route requires POST, exact goal and approved model', () => {
   const endpoint = 'https://mc.yandex.ru/watch/115158814/1';

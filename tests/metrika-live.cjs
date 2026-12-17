@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {createHmac, randomBytes} = require('node:crypto');
 
 const origin = 'http://127.0.0.1:3019';
 const id = '115158814';
@@ -24,6 +25,10 @@ function routeShape(url) {
   const parts = url.pathname.split('/');
   const known = new Set(['', 'watch', id, 'metrika', 'tag.js', '1', '2', '3']);
   return parts.map(part => known.has(part) ? part : '[redacted]').join('/');
+}
+
+function resourceFingerprint(url, key) {
+  return createHmac('sha256', key).update(url.origin + url.pathname).digest('hex').slice(0, 16);
 }
 
 function evidence(payload) {
@@ -67,6 +72,7 @@ async function main() {
   try {
     const context = await browser.newContext({serviceWorkers: 'block'});
     const rows = [];
+    const fingerprintKey = randomBytes(32);
     const violations = [];
     const checks = {};
     let phase = 'before-consent';
@@ -102,6 +108,8 @@ async function main() {
       const leaked = markers.filter(marker => inspection.includes(marker));
       const permitted = allowed(url, request.method(), body);
       const row = {phase, host: url.hostname, endpoint: routeShape(url), method: request.method(),
+        resourceType: request.resourceType(),
+        pathGroup: resourceFingerprint(url, fingerprintKey),
         queryKeys: [...url.searchParams.keys()].filter(k => /^[a-z0-9_-]{1,32}$/i.test(k)),
         hasSiteInfo: /(?:^|[?&\n])site-info=/.test(payload),
         ...evidence(payload), leakedMarkers: leaked.length};
@@ -230,7 +238,7 @@ function ok(row) {
   return Number.isInteger(row.result) && row.result >= 200 && row.result < 300;
 }
 
-module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata};
+module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata, resourceFingerprint};
 if (require.main === module) {
   main().catch(error => {
     console.error(error.message);
