@@ -31,6 +31,43 @@ function resourceFingerprint(url, key) {
   return createHmac('sha256', key).update(url.origin + url.pathname).digest('hex').slice(0, 16);
 }
 
+// Reporting vocabulary only. This list never grants network access.
+const staticSdkPaths = new Set([
+  '/metrika/tag.js', '/metrika/advert.gif', '/metrika/iframe.html',
+  '/metrika/ifr.html', '/metrika/sync', '/metrika/sync_cookie',
+  '/metrika/sync_cookie_image', '/metrika/sync_cookie_image_check',
+  '/metrika/sync_cookie_document'
+]);
+
+function sdkDiagnosticPath(url) {
+  return url.origin === 'https://mc.yandex.ru' && staticSdkPaths.has(url.pathname) ?
+    url.pathname : routeShape(url);
+}
+
+function initiatorSummary(initiator) {
+  const type = ['parser', 'script', 'preload', 'SignedExchange', 'preflight', 'other']
+    .includes(initiator?.type) ? initiator.type : 'other';
+  const frames = [];
+  for (let stack = initiator?.stack; stack && frames.length < 6; stack = stack.parent) {
+    for (const frame of stack.callFrames || []) {
+      if (frames.length === 6) break;
+      try {
+        const url = new URL(frame.url);
+        const source = url.origin === origin ? 'local-page' :
+          url.origin === 'https://mc.yandex.ru' ? sdkDiagnosticPath(url) : 'other';
+        frames.push({source, line: frame.lineNumber, column: frame.columnNumber});
+      } catch { /* No raw source location in the report. */ }
+    }
+  }
+  let parserSource;
+  try {
+    const url = new URL(initiator?.url);
+    parserSource = url.origin === origin ? 'local-page' :
+      url.origin === 'https://mc.yandex.ru' ? sdkDiagnosticPath(url) : 'other';
+  } catch { /* No URL for this initiator. */ }
+  return {type, parserSource, frames};
+}
+
 function evidence(payload) {
   return {
     goals: goals.filter(goal => payload.includes(goal)),
@@ -67,12 +104,14 @@ function redirectSummary(locationHeader, from) {
 
 async function main() {
   assert.equal(process.argv[2], '--send-to-115158814');
+  const diagnose = process.argv.includes('--diagnose-sdk');
   const {chromium} = require('playwright');
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({serviceWorkers: 'block'});
     const rows = [];
     const fingerprintKey = randomBytes(32);
+    const initiators = new Map();
     const violations = [];
     const checks = {};
     let phase = 'before-consent';
@@ -135,6 +174,21 @@ async function main() {
     });
     const page = await context.newPage();
     const peer = await context.newPage();
+    if (diagnose) for (const tab of [page, peer]) {
+      const session = await context.newCDPSession(tab);
+      session.on('Network.requestWillBeSent', event => {
+        const url = new URL(event.request.url);
+        if (url.origin !== 'https://mc.yandex.ru' || !url.pathname.startsWith('/metrika/')) return;
+        const group = resourceFingerprint(url, fingerprintKey);
+        const entry = initiators.get(group) || {path: sdkDiagnosticPath(url), sources: []};
+        const source = initiatorSummary(event.initiator);
+        if (!entry.sources.some(previous => JSON.stringify(previous) === JSON.stringify(source))) {
+          entry.sources.push(source);
+        }
+        initiators.set(group, entry);
+      });
+      await session.send('Network.enable');
+    }
     await page.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
     await peer.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
     const metrika = () => rows.filter(r => r.host === 'mc.yandex.ru');
@@ -218,7 +272,11 @@ async function main() {
     } finally {
       const blockedBackground = rows.filter(row => row.result === 'blocked' &&
         row.goals.length === 0 && /(?:^|\.)(?:yandex\.(?:ru|com)|yastatic\.net)$/.test(row.host));
-      console.log(JSON.stringify({checks, blockedBackground, requests: rows}, null, 2));
+      const sdkDiagnostics = diagnose ? blockedBackground
+        .filter(row => row.host === 'mc.yandex.ru')
+        .map(row => ({phase: row.phase, resourceType: row.resourceType, pathGroup: row.pathGroup,
+          ...(initiators.get(row.pathGroup) || {path: row.endpoint, sources: []})})) : undefined;
+      console.log(JSON.stringify({checks, blockedBackground, sdkDiagnostics, requests: rows}, null, 2));
     }
   } finally { await browser.close(); }
 }
@@ -238,7 +296,8 @@ function ok(row) {
   return Number.isInteger(row.result) && row.result >= 200 && row.result < 300;
 }
 
-module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata, resourceFingerprint};
+module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata, resourceFingerprint,
+  sdkDiagnosticPath, initiatorSummary};
 if (require.main === module) {
   main().catch(error => {
     console.error(error.message);

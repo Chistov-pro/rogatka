@@ -1,7 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata,
-  resourceFingerprint} = require('./metrika-live.cjs');
+  resourceFingerprint, sdkDiagnosticPath, initiatorSummary} = require('./metrika-live.cjs');
+
+test('diagnostic reports static SDK paths and redacts identifiers in initiators', () => {
+  const base = 'https://mc.yandex.ru';
+  assert.equal(sdkDiagnosticPath(new URL(base + '/metrika/advert.gif?uid=secret')), '/metrika/advert.gif');
+  assert.equal(sdkDiagnosticPath(new URL(base + '/metrika/qa-private-marker')), '/metrika/[redacted]');
+  assert.equal(allowed(new URL(base + '/metrika/advert.gif'), 'GET'), false);
+  const summary = initiatorSummary({type: 'script', url: base + '/metrika/ifr.html?token=secret',
+    stack: {callFrames: [{url: base + '/metrika/tag.js?id=115158814', functionName: 'secret',
+      lineNumber: 1, columnNumber: 2}]}});
+  assert.deepEqual(summary, {type: 'script', parserSource: '/metrika/ifr.html',
+    frames: [{source: '/metrika/tag.js', line: 1, column: 2}]});
+});
 
 test('resource grouping distinguishes hidden paths without exposing them', () => {
   const url = value => new URL('https://mc.yandex.ru/metrika/' + value);
