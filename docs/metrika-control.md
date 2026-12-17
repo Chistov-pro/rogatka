@@ -122,6 +122,10 @@ Network → Headers → Request URL и передайте только стат�
 
 ## Следующий этап: атрибуция
 
+Отдельный прогон пяти синтетических визитов, сравнение вариантов интеграции
+и инструкция сверки источников в кабинете описаны в
+[плане эксперимента по атрибуции](metrika-attribution-experiment.md).
+
 ```powershell
 node tests/metrika-attribution.cjs > metrika-attribution-summary.json
 ```
