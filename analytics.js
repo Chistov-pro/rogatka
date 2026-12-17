@@ -23,6 +23,26 @@
   let initialized = false;
   let tag = null;
   let ready = false;
+  const pending = [];
+  const publicPaths = new Set(['/', '/index.html', '/privacy.html']);
+  const publicAnchors = new Set(['', '#hero', '#compatibility', '#faq', '#material',
+    '#mount', '#order', '#prices', '#analytics']);
+
+  function safePage() {
+    if (!publicPaths.has(location.pathname) || location.search ||
+        !publicAnchors.has(location.hash)) return false;
+    if (!document.referrer) return true;
+    try {
+      const source = new URL(document.referrer);
+      return source.origin === location.origin && publicPaths.has(source.pathname) &&
+        !source.search && publicAnchors.has(source.hash);
+    } catch { return false; }
+  }
+
+  function persistedConsent() {
+    try { return localStorage.getItem(key) === 'accepted'; }
+    catch { return false; }
+  }
 
   function startCounter() {
     if (loopback) {
@@ -35,21 +55,30 @@
     if (!productionEnabled || !productionOrigin) return;
     // The SDK can inspect the document independently of the init parameters.
     // Refuse ambiguous inputs until a separately approved attribution design exists.
-    if (tag || window.ym || document.referrer ||
-        !['/', '/index.html', '/privacy.html'].includes(location.pathname) ||
-        location.search || location.hash) return;
-    try {
-      if (localStorage.getItem(key) !== 'accepted') return;
-    } catch { return; }
+    if (tag || window.ym || !safePage() || !persistedConsent()) return;
+    // Install the Yandex bootstrap queue before evaluating tag.js.
+    const bootstrap = function () {
+      (bootstrap.a = bootstrap.a || []).push(arguments);
+    };
+    bootstrap.l = Date.now();
+    window.ym = bootstrap;
     tag = document.createElement('script');
     tag.async = true;
     tag.referrerPolicy = 'no-referrer';
-    tag.src = 'https://mc.yandex.ru/metrika/tag.js?id=114697939';
+    tag.src = 'https://mc.yandex.ru/metrika/tag.js?id=' + counter;
+    tag.onerror = () => {
+      tag.remove();
+      tag = null;
+      pending.length = 0;
+      viewed.clear();
+      if (window.ym === bootstrap) delete window.ym;
+    };
     tag.onload = () => {
-      if (choice !== 'accepted' || typeof window.ym !== 'function') return;
-      try {
-        if (localStorage.getItem(key) !== 'accepted') return;
-      } catch { return; }
+      if (choice !== 'accepted' || !persistedConsent() || !safePage()) {
+        stopCounter();
+        return;
+      }
+      if (typeof window.ym !== 'function') return;
       window.ym(counter, 'init', {
         ssr: true,
         url: location.origin + location.pathname,
@@ -61,13 +90,16 @@
         accurateTrackBounce: false
       });
       ready = true;
+      for (const [name, product] of pending.splice(0)) goal(name, product);
     };
     document.head.append(tag);
   }
 
   function stopCounter() {
+    pending.length = 0;
     if (!tag) return;
     tag.onload = null;
+    tag.onerror = null;
     tag.remove();
     tag = null;
     const wasReady = ready;
@@ -97,17 +129,25 @@
   }
 
   function goal(name, product) {
-    if (choice !== 'accepted') return;
-    if (loopback && initialized) mock('reachGoal', name, product);
-    if (!ready) return;
+    if (choice !== 'accepted') return false;
+    if (loopback && initialized) {
+      mock('reachGoal', name, product);
+      return true;
+    }
+    if (!tag || !persistedConsent() || !safePage()) return false;
+    if (!ready) {
+      if (pending.length >= 64) return false;
+      pending.push([name, product]);
+      return true;
+    }
     try {
-      if (localStorage.getItem(key) !== 'accepted') return;
       if (name === 'product_view' && products.has(product)) {
         window.ym(counter, 'reachGoal', name, {product});
       } else {
         window.ym(counter, 'reachGoal', name);
       }
-    } catch { /* Analytics must not interrupt catalog interactions. */ }
+      return true;
+    } catch { return false; }
   }
 
   const observer = typeof window.IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
@@ -115,9 +155,10 @@
     for (const entry of entries) {
       const product = modelOf(entry.target);
       if (entry.intersectionRatio < 0.5 || !products.has(product) || viewed.has(product)) continue;
-      viewed.add(product);
-      observer.unobserve(entry.target);
-      goal('product_view', product);
+      if (goal('product_view', product)) {
+        viewed.add(product);
+        observer.unobserve(entry.target);
+      }
     }
   }, {threshold: 0.5}) : null;
 
