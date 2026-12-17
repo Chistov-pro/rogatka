@@ -2,7 +2,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {chromium} = require('playwright');
 
 const origin = 'http://127.0.0.1:3019';
 const id = '115158814';
@@ -10,18 +9,51 @@ const root = path.join(__dirname, '..');
 const key = 'chistov.analytics-consent.v1';
 const markers = ['qa-mail-marker', 'qa-phone-marker', 'qa-message-marker'];
 const sdk = 'https://mc.yandex.ru/metrika/tag.js?id=' + id;
-const allowed = url => url.href === sdk ||
-  (url.origin === 'https://mc.yandex.ru' && url.pathname === '/watch/' + id);
+const allowed = (url, method) => !url.username && !url.password && !url.hash &&
+  ((method === 'GET' && url.href === sdk) ||
+   (['GET', 'POST'].includes(method) && url.origin === 'https://mc.yandex.ru' &&
+    url.pathname === '/watch/' + id));
 const goals = ['product_view', 'request_offer', 'phone_click', 'telegram_click',
   'whatsapp_click', 'max_click', 'email_click'];
+const models = ['side:plastik', 'side:fanera', 'vertical:plastik', 'vertical:fanera'];
+const analyticsCookie = /^(?:_ym_[a-z0-9_]+|yandexuid|ymex)$/i;
+
+function routeShape(url) {
+  const parts = url.pathname.split('/');
+  const known = new Set(['', 'watch', id, 'metrika', 'tag.js', '1', '2', '3']);
+  return parts.map(part => known.has(part) ? part : '[redacted]').join('/');
+}
+
+function evidence(payload) {
+  return {
+    goals: goals.filter(goal => payload.includes(goal)),
+    models: models.filter(model => payload.includes(model))
+  };
+}
+
+function redirectSummary(locationHeader, from) {
+  if (!locationHeader) return null;
+  try {
+    const target = new URL(locationHeader, from);
+    return {host: target.hostname, endpoint: routeShape(target), followed: false};
+  } catch { return null; }
+}
 
 async function main() {
   assert.equal(process.argv[2], '--send-to-115158814');
+  const {chromium} = require('playwright');
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({serviceWorkers: 'block'});
     const rows = [];
     const violations = [];
+    const checks = {};
+    let phase = 'before-consent';
+    const snapshot = async () => {
+      const cookies = await context.cookies(origin);
+      return {analytics: cookies.filter(c => analyticsCookie.test(c.name)).length,
+        other: cookies.filter(c => !analyticsCookie.test(c.name)).length};
+    };
     const preview = fs.readFileSync(path.join(root, 'analytics.js'), 'utf8')
       .replace('const counter = 114697939;', 'const counter = ' + id + ';')
       .replace('const productionEnabled = false;', 'const productionEnabled = true;')
@@ -42,17 +74,17 @@ async function main() {
         }
         return route.abort();
       }
-      const payload = decodeSafe(request.url() + '\n' + (request.postData() || '') +
-        '\n' + JSON.stringify(await request.allHeaders()));
-      const leaked = markers.filter(marker => payload.includes(marker));
-      const endpoint = url.pathname === '/watch/' + id || url.href === sdk ? url.pathname :
-        url.pathname.split('/').slice(0, 2).join('/').replace(/[^a-z/-]/gi, '_');
-      const row = {host: url.hostname, endpoint, method: request.method(),
+      const payload = decodeSafe(request.url() + '\n' + (request.postData() || ''));
+      const inspection = payload + '\n' + decodeSafe(JSON.stringify(await request.allHeaders()));
+      const leaked = markers.filter(marker => inspection.includes(marker));
+      const permitted = allowed(url, request.method());
+      const row = {phase, host: url.hostname, endpoint: routeShape(url), method: request.method(),
         queryKeys: [...url.searchParams.keys()].filter(k => /^[a-z0-9_-]{1,32}$/i.test(k)),
-        goals: goals.filter(goal => payload.includes(goal)), leakedMarkers: leaked.length};
+        hasSiteInfo: /(?:^|[?&\n])site-info=/.test(payload),
+        ...evidence(payload), leakedMarkers: leaked.length};
       rows.push(row);
-      if (leaked.length && allowed(url)) violations.push(row);
-      if (!allowed(url) || leaked.length) {
+      if (leaked.length && (url.hostname === 'mc.yandex.ru' || permitted)) violations.push(row);
+      if (!permitted || leaked.length) {
         row.result = 'blocked';
         return route.abort();
       }
@@ -60,7 +92,7 @@ async function main() {
         const response = await route.fetch({maxRedirects: 0});
         row.result = response.status();
         if (response.status() >= 300 && response.status() < 400) {
-          try { row.redirectHost = new URL(response.headers().location, url).hostname; } catch {}
+          row.redirect = redirectSummary(response.headers().location, url);
           return route.abort();
         }
         await route.fulfill({response});
@@ -70,16 +102,21 @@ async function main() {
       }
     });
     const page = await context.newPage();
+    const peer = await context.newPage();
     await page.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
+    await peer.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
     const metrika = () => rows.filter(r => r.host === 'mc.yandex.ru');
-    assert.equal(metrika().length, 0);
-    await page.locator('[data-consent="rejected"]').click();
-    assert.equal(metrika().length, 0);
-    await page.locator('#analytics-settings').click();
     try {
+      checks.cookiesBeforeConsent = await snapshot();
+      assert.equal(checks.cookiesBeforeConsent.analytics, 0);
+      assert.equal(metrika().length, 0);
+      await page.locator('[data-consent="rejected"]').click();
+      assert.equal(metrika().length, 0);
+      await page.locator('#analytics-settings').click();
+      phase = 'accepted';
       await Promise.all([
-        page.waitForResponse(r => r.url().startsWith('https://mc.yandex.ru/watch/' + id + '?') &&
-          r.ok(), {timeout: 20000}),
+        page.waitForResponse(r => allowed(new URL(r.url()), r.request().method()) &&
+          new URL(r.url()).pathname === '/watch/' + id && r.ok(), {timeout: 20000}),
         page.locator('[data-consent="accepted"]').click()
       ]);
       for (const card of await page.locator('.price-card').all()) {
@@ -100,28 +137,77 @@ async function main() {
       }
       await page.keyboard.press('Escape');
       await page.waitForTimeout(3500);
+      checks.cookiesAccepted = await snapshot();
+      const firstViews = rows.filter(r => r.phase === 'accepted' && r.goals.includes('product_view'));
+      checks.models = Object.fromEntries(models.map(model => [model, {
+        attempts: firstViews.filter(r => r.models.includes(model)).length,
+        http2xx: firstViews.filter(r => r.models.includes(model) && ok(r)).length
+      }]));
+      phase = 'repeat-views';
+      for (const card of await page.locator('.price-card').all()) {
+        await card.evaluate(el => el.scrollIntoView({block: 'center', behavior: 'instant'}));
+        await page.waitForTimeout(300);
+      }
+      await page.waitForTimeout(2000);
+      checks.repeatViewAttempts = rows.filter(r => r.phase === phase && r.goals.includes('product_view')).length;
       const missing = goals.filter(goal => !rows.some(row => row.goals.includes(goal) &&
-        Number.isInteger(row.result) && row.result >= 200 && row.result < 300));
+        ok(row)));
       const before = metrika().length;
+      phase = 'withdrawn';
+      await peer.waitForFunction(() => !!document.querySelector('script[src*="mc.yandex.ru"]'));
       await page.locator('#analytics-settings').click();
       await page.locator('[data-consent="rejected"]').click();
-      await page.waitForFunction(k => localStorage.getItem(k) === 'rejected' &&
-        !document.querySelector('script[src*="mc.yandex.ru"]'), key);
+      for (const tab of [page, peer]) {
+        await tab.waitForFunction(k => localStorage.getItem(k) === 'rejected' &&
+          !document.querySelector('script[src*="mc.yandex.ru"]'), key);
+      }
+      await page.locator('[data-buy]').first().click();
+      await page.keyboard.press('Escape');
       await page.waitForTimeout(3000);
-      assert.equal(metrika().length, before, 'Metrika network attempts after withdrawal');
+      checks.cookiesWithdrawn = await snapshot();
+      await peer.close();
+      await page.waitForTimeout(1500);
+      checks.withdrawnAttempts = metrika().length - before;
+      phase = 'reaccepted';
+      await page.locator('#analytics-settings').click();
+      await Promise.all([
+        page.waitForResponse(r => allowed(new URL(r.url()), r.request().method()) &&
+          new URL(r.url()).pathname === '/watch/' + id && r.ok(), {timeout: 20000}),
+        page.locator('[data-consent="accepted"]').click()
+      ]);
+      checks.reacceptWatchHttp2xx = true;
+      assert.equal(checks.repeatViewAttempts, 0);
+      assert.equal(checks.withdrawnAttempts, 0, 'Metrika network attempts after withdrawal');
+      assert.equal(checks.cookiesWithdrawn.analytics, 0, 'Analytics cookies after withdrawal');
       assert.deepEqual(violations, [], 'Synthetic marker would have leaked');
       assert.deepEqual(missing, [], 'Goals without confirmed 2xx network evidence');
+      assert.ok(Object.values(checks.models).every(x => x.attempts === 1 && x.http2xx === 1),
+        'Expected one confirmed network attempt per model');
     } finally {
-      console.log(JSON.stringify(rows, null, 2));
+      console.log(JSON.stringify({checks, requests: rows}, null, 2));
     }
   } finally { await browser.close(); }
 }
 
 function decodeSafe(value) {
-  try { return decodeURIComponent(value); } catch { return value; }
+  for (let i = 0; i < 3; i++) {
+    const decoded = value.replace(/(?:%[0-9a-f]{2})+/gi, chunk => {
+      try { return decodeURIComponent(chunk); } catch { return chunk; }
+    });
+    if (decoded === value) break;
+    value = decoded;
+  }
+  return value;
 }
 
-main().catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+function ok(row) {
+  return Number.isInteger(row.result) && row.result >= 200 && row.result < 300;
+}
+
+module.exports = {allowed, routeShape, evidence, decodeSafe, redirectSummary};
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
