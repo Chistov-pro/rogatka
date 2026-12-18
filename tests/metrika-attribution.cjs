@@ -1,7 +1,5 @@
 // Browser attribution gate check. The real SDK requires an explicit test-counter flag.
-const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {chromium} = require('playwright');
 const {allowed, decodeSafe} = require('./metrika-live.cjs');
 
 const origin = 'http://127.0.0.1:3019';
@@ -30,27 +28,65 @@ const cases = [
   {name: 'organic-google', path: '/', referer: 'https://www.google.com/', init: true}
 ];
 
+function classifyHit(url, body, {expectedUrl, expectedReferrer, internalReferrer}) {
+  const fields = new URLSearchParams(body);
+  const values = name => [...url.searchParams.getAll(name), ...fields.getAll(name)];
+  const pages = values('page-url');
+  const refs = values('page-ref');
+  const pageUrl = pages.length === 0 ? 'missing' : pages.length > 1 ? 'duplicate' :
+    pages[0] === expectedUrl ? 'expected' : 'different';
+  const ref = refs[0] || '';
+  const referrer = refs.length > 1 ? 'duplicate' :
+    ref === expectedReferrer ? 'expected' : !ref ? 'missing' :
+    internalReferrer && ref === internalReferrer ? 'safe-browser-internal' : 'different';
+  return {pageUrl, referrer, expectedFields: pageUrl === 'expected' &&
+    (referrer === 'expected' || referrer === 'safe-browser-internal')};
+}
+
+class CheckFailed extends Error {}
+
+function check(condition, code) {
+  if (!condition) throw new CheckFailed(code);
+}
+
+const offlineSdk = `window.ym = (...args) => {
+  window.captureInit(...args);
+  if (args[1] !== 'init') return;
+  const config = args[2];
+  const params = new URLSearchParams({'page-url': config.url,
+    'page-ref': config.referrer || document.referrer});
+  new Image().src = 'https://mc.yandex.ru/watch/115158814?' + params;
+};`;
+
 async function main() {
-  assert.ok(!source.includes('114697939'));
   const flag = process.argv[2];
-  assert.ok(flag === undefined || flag === '--send-to-115158814', 'Use no arguments or --send-to-115158814');
   const live = flag === '--send-to-115158814';
-  const browser = await chromium.launch({executablePath: process.env.METRIKA_CHROMIUM_PATH || undefined});
-  const startedAt = new Date().toISOString();
-  const results = [];
+  const report = {mode: live ? 'real-sdk' : 'offline-stub', profile: 'review-candidate',
+    startedAt: new Date().toISOString(), results: []};
+  let browser;
   try {
+    check(!source.includes('114697939'), 'unsafe-counter-configuration');
+    check(flag === undefined || live, 'invalid-arguments');
+    const {chromium} = require('playwright');
+    browser = await chromium.launch({executablePath: process.env.METRIKA_CHROMIUM_PATH || undefined});
     for (const fixture of cases) {
-      const context = await browser.newContext({serviceWorkers: 'block', offline: !live});
+      const result = {case: fixture.name, passed: false, sdkAttempts: 0, sdkResponses: [], hits: [],
+        blockedProviderAttempts: 0, blockedMarkers: 0, routeErrors: 0, afterWithdrawalAttempts: null};
+      report.results.push(result);
+      let context;
+      let stage = 'browser-context';
       try {
-        let sdkAttempts = 0;
+        context = await browser.newContext({serviceWorkers: 'block', offline: !live});
         let providerAttempts = 0;
-        let unexpectedMarker = false;
-        const hits = [];
+        let canSend = false;
+        const hits = result.hits;
         const calls = [];
         const expectedUrl = origin + '/' + (fixture.allowedQuery || '');
         const expectedReferrer = fixture.referer?.startsWith('https://') ? fixture.referer : '';
+        const expectation = {expectedUrl, expectedReferrer,
+          internalReferrer: fixture.name === 'internal' ? origin + '/privacy.html' : null};
         await context.exposeFunction('captureInit', (...args) => calls.push(args));
-        await context.route('**/*', async route => {
+        const handleRequest = async route => {
           const request = route.request();
           const url = new URL(request.url());
           if (/(?:^|\.)(?:yandex\.(?:ru|com)|yastatic\.net)$/.test(url.hostname)) providerAttempts++;
@@ -62,87 +98,126 @@ async function main() {
           }
           const body = request.postData() || '';
           const watch = url.pathname === '/watch/115158814';
-          if (!allowed(url, request.method(), body) || (url.href !== sdk && !watch)) return route.abort();
+          if (!canSend || !allowed(url, request.method(), body) || (url.href !== sdk && !watch)) {
+            if (url.hostname === 'mc.yandex.ru') result.blockedProviderAttempts++;
+            return route.abort();
+          }
           if (decodeSafe(url.href + '\n' + body + '\n' +
             JSON.stringify(await request.allHeaders())).includes('qa-private-marker')) {
-            unexpectedMarker = true;
+            result.blockedMarkers++;
+            result.blockedProviderAttempts++;
             return route.abort();
           }
-          if (url.href === sdk) sdkAttempts++;
-          if (!live) {
-            if (url.href === sdk) return route.fulfill({contentType: 'application/javascript',
-              body: "window.ym = (...args) => window.captureInit(...args);"});
-            return route.abort();
-          }
-          try {
-            const response = await route.fetch({maxRedirects: 0, timeout: 15000});
-            if (watch) {
-              const fields = new URLSearchParams(body);
-              const pages = [...url.searchParams.getAll('page-url'), ...fields.getAll('page-url')];
-              const refs = [...url.searchParams.getAll('page-ref'), ...fields.getAll('page-ref')];
-              hits.push({status: response.status(), expectedFields: pages.length === 1 &&
-                pages[0] === expectedUrl && refs.length <= 1 && (refs[0] || '') === expectedReferrer});
+          if (url.href === sdk) result.sdkAttempts++;
+          const hit = watch ? classifyHit(url, body, expectation) : null;
+          if (hit) {
+            hits.push(hit);
+            if (!hit.expectedFields) {
+              hit.status = 'blocked-fields';
+              result.blockedProviderAttempts++;
+              return route.abort();
             }
-            if (response.status() >= 300 && response.status() < 400) return route.abort();
-            return route.fulfill({response});
+          }
+          if (!live) {
+            if (url.href === sdk) {
+              result.sdkResponses.push('stub');
+              return route.fulfill({contentType: 'application/javascript', body: offlineSdk});
+            }
+            hit.status = 'stub';
+            return route.fulfill({status: 204});
+          }
+          const record = status => { if (hit) hit.status = status; else result.sdkResponses.push(status); };
+          let response;
+          try {
+            response = await route.fetch({maxRedirects: 0, timeout: 15000});
           } catch {
+            record('network-error');
             return route.abort();
+          }
+          record(response.status());
+          if (response.status() >= 300 && response.status() < 400) return route.abort();
+          return route.fulfill({response});
+        };
+        await context.route('**/*', async route => {
+          try { await handleRequest(route); } catch {
+            result.routeErrors++;
+            await route.abort().catch(() => {});
           }
         });
+        stage = 'landing';
         const page = await context.newPage();
         await page.goto(origin + fixture.path, {waitUntil: 'domcontentloaded', referer: fixture.referer});
-        assert.equal(await page.evaluate(() => document.referrer), fixture.referer || '', fixture.name);
-        assert.equal(providerAttempts, 0, fixture.name);
+        check(await page.evaluate(() => document.referrer) === (fixture.referer || ''), 'browser-referrer-mismatch');
+        check(providerAttempts === 0, 'request-before-consent');
+        stage = 'consent';
+        canSend = !!fixture.init;
         await page.locator('[data-consent="accepted"]').click();
-        assert.equal(await page.evaluate(k => localStorage.getItem(k), key), 'accepted');
+        check(await page.evaluate(k => localStorage.getItem(k), key) === 'accepted', 'consent-not-persisted');
+        let watchFailure;
         if (fixture.init) {
+          stage = 'sdk';
           await page.waitForFunction(() => !!document.querySelector('script[src*="mc.yandex.ru"]'));
           await page.waitForLoadState('networkidle');
-          assert.equal(sdkAttempts, 1, fixture.name);
-          if (live) {
-            const deadline = Date.now() + 5000;
-            while (!hits.some(hit => hit.status >= 200 && hit.status < 300) && Date.now() < deadline) {
-              await page.waitForTimeout(100);
-            }
-            const ok = hits.filter(hit => hit.status >= 200 && hit.status < 300);
-            assert.ok(ok.length > 0 && ok.every(hit => hit.expectedFields), fixture.name + ': missing expected hit');
-          } else {
-            assert.equal(calls.length, 1, fixture.name);
-            assert.equal(calls[0][0], 115158814);
-            assert.equal(calls[0][1], 'init');
-            assert.equal(calls[0][2].url, expectedUrl);
-            assert.equal(calls[0][2].referrer, expectedReferrer);
+          check(result.sdkAttempts === 1, 'unexpected-sdk-attempt-count');
+          const successful = status => live ? status >= 200 && status < 300 : status === 'stub';
+          check(result.sdkResponses.some(successful), 'sdk-no-success-response');
+          if (!live) check(calls.length === 1 && calls[0][0] === 115158814 && calls[0][1] === 'init' &&
+            calls[0][2].url === expectedUrl && calls[0][2].referrer === expectedReferrer, 'unexpected-init-fields');
+          stage = 'watch';
+          const deadline = Date.now() + 5000;
+          while (!hits.some(hit => successful(hit.status) || !hit.expectedFields) && Date.now() < deadline) {
+            await page.waitForTimeout(100);
           }
+          watchFailure = hits.some(hit => !hit.expectedFields) ? 'watch-fields-rejected' :
+            hits.some(hit => successful(hit.status)) ? null : hits.length ? 'watch-no-success-response' : 'watch-not-sent';
         } else {
+          stage = 'blocked-landing';
           await page.waitForLoadState('networkidle');
-          assert.equal(providerAttempts, 0, fixture.name);
-          assert.equal(calls.length, 0, fixture.name);
+          check(providerAttempts === 0 && calls.length === 0, 'request-from-ineligible-landing');
         }
-        let afterWithdrawalAttempts = null;
         if (fixture.init) {
+          stage = 'withdrawal';
           await page.locator('#analytics-settings').click();
           const beforeWithdrawal = providerAttempts;
+          canSend = false;
           await Promise.all([
             page.waitForNavigation({waitUntil: 'domcontentloaded', timeout: 10000}),
             page.locator('[data-consent="rejected"]').evaluate(button => button.click())
           ]);
           await page.waitForLoadState('networkidle');
-          afterWithdrawalAttempts = providerAttempts - beforeWithdrawal;
-          assert.equal(afterWithdrawalAttempts, 0, fixture.name);
-          assert.equal(await page.evaluate(k => localStorage.getItem(k), key), 'rejected');
-          assert.equal(await page.locator('script[src*="mc.yandex.ru"]').count(), 0, fixture.name);
+          result.afterWithdrawalAttempts = providerAttempts - beforeWithdrawal;
+          check(result.afterWithdrawalAttempts === 0, 'request-after-withdrawal');
+          check(await page.evaluate(k => localStorage.getItem(k), key) === 'rejected', 'withdrawal-not-persisted');
+          check(await page.locator('script[src*="mc.yandex.ru"]').count() === 0, 'sdk-present-after-withdrawal');
         }
-        assert.equal(unexpectedMarker, false, fixture.name);
-        results.push(live ? {case: fixture.name, sdkAttempts, hits, afterWithdrawalAttempts} :
-          {case: fixture.name, sdkStubAttempts: sdkAttempts, afterWithdrawalAttempts});
-      } finally { await context.close(); }
+        stage = 'privacy';
+        check(result.routeErrors === 0, 'route-handler-error');
+        check(result.blockedMarkers === 0, 'forbidden-marker-blocked');
+        stage = 'watch';
+        check(!watchFailure, watchFailure);
+        result.passed = true;
+      } catch (error) {
+        result.failure = {stage, code: error instanceof CheckFailed ? error.message :
+          error?.name === 'TimeoutError' ? 'timeout' : 'browser-error'};
+      } finally {
+        if (!live) result.sdkStubAttempts = result.sdkAttempts;
+        try { await context?.close(); } catch {
+          result.passed = false;
+          result.failure ??= {stage: 'cleanup', code: 'browser-error'};
+        }
+      }
     }
-    console.log(JSON.stringify({mode: live ? 'real-sdk' : 'offline-stub', profile: 'review-candidate',
-      startedAt, results}, null, 2));
-  } finally { await browser.close(); }
+  } catch (error) {
+    report.failure = {stage: 'setup', code: error instanceof CheckFailed ? error.message : 'setup-error'};
+  } finally {
+    try { await browser?.close(); } catch { report.failure ??= {stage: 'cleanup', code: 'browser-error'}; }
+    console.log(JSON.stringify(report, null, 2));
+  }
+  const failures = report.results.filter(result => !result.passed);
+  for (const result of failures) console.error(result.case + ': ' + result.failure.code);
+  if (report.failure) console.error(report.failure.stage + ': ' + report.failure.code);
+  if (report.failure || failures.length) process.exitCode = 1;
 }
 
-main().catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+module.exports = {classifyHit};
+if (require.main === module) main();

@@ -1,7 +1,38 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
 const {allowed, routeShape, evidence, decodeSafe, redirectSummary, cookieMetadata,
   resourceFingerprint, sdkDiagnosticPath, initiatorSummary} = require('./metrika-live.cjs');
+const {classifyHit} = require('./metrika-attribution.cjs');
+
+test('only the exact clean synthetic internal referrer can substitute for an empty init referrer', () => {
+  const expectedUrl = 'http://127.0.0.1:3019/';
+  const internalReferrer = expectedUrl + 'privacy.html';
+  const watch = new URL('https://mc.yandex.ru/watch/115158814');
+  watch.searchParams.set('page-url', expectedUrl);
+  const expectations = {expectedUrl, expectedReferrer: '', internalReferrer};
+  const fields = value => new URLSearchParams({'page-ref': value}).toString();
+  assert.deepEqual(classifyHit(watch, fields(internalReferrer), expectations),
+    {pageUrl: 'expected', referrer: 'safe-browser-internal', expectedFields: true});
+  for (const raw of [internalReferrer + '?private=secret', internalReferrer + '#prices',
+    expectedUrl + 'other.html', 'https://external.invalid/']) {
+    const outcome = classifyHit(watch, fields(raw), expectations);
+    assert.equal(outcome.expectedFields, false);
+    assert.equal(outcome.referrer, 'different');
+    assert.ok(!JSON.stringify(outcome).includes(raw));
+  }
+  assert.equal(classifyHit(watch, fields(internalReferrer), {...expectations, internalReferrer: null}).expectedFields, false);
+  assert.equal(classifyHit(watch, fields(internalReferrer) + '&page-ref=', expectations).referrer, 'duplicate');
+  assert.equal(classifyHit(watch, fields(internalReferrer) + '&page-url=', expectations).pageUrl, 'duplicate');
+});
+
+test('setup failure still emits a parseable JSON report and exits unsuccessfully', () => {
+  const outcome = spawnSync(process.execPath, [require.resolve('./metrika-attribution.cjs'), '--invalid'],
+    {encoding: 'utf8'});
+  assert.equal(outcome.status, 1);
+  assert.deepEqual(JSON.parse(outcome.stdout).failure, {stage: 'setup', code: 'invalid-arguments'});
+  assert.match(outcome.stderr, /invalid-arguments/);
+});
 
 test('diagnostic reports static SDK paths and redacts identifiers in initiators', () => {
   const base = 'https://mc.yandex.ru';
