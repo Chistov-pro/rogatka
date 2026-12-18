@@ -6,8 +6,9 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../analytics.js'), 'utf8');
 const origin = 'https://xn--80addhrlzphp.xn--p1ai';
 
-function harness({enabled = true, hash = '', query = '', referrer = '', storage = true, cookieAccess = true, saved} = {}) {
-  const calls = [], scripts = [], handlers = {}, cookies = [];
+function harness({enabled = true, hash = '', query = '', referrer = '', storage = true,
+  cookieAccess = true, approved = [], saved} = {}) {
+  const calls = [], scripts = [], handlers = {}, cookies = [], rewrites = [];
   let choice = saved, reloads = 0, observe;
   const button = {focus() {}};
   const panel = {hidden: true, querySelector: () => button,
@@ -27,17 +28,19 @@ function harness({enabled = true, hash = '', query = '', referrer = '', storage 
     observe() {} unobserve() {} disconnect() {}
   }
   window.IntersectionObserver = Observer;
-  vm.runInNewContext(source.replace('productionEnabled = false', 'productionEnabled = ' + enabled),
-    {window, document, localStorage, URL, IntersectionObserver: Observer,
-      location: {protocol: 'https:', hostname: new URL(origin).hostname, origin, port: '',
-        pathname: '/', search: query, hash, reload() { reloads++; }},
-      history: {replaceState() {}}});
-  return {calls, scripts, cookies, panel, window, observe,
+  const location = {protocol: 'https:', hostname: new URL(origin).hostname, origin, port: '',
+    pathname: '/', search: query, hash, reload() { reloads++; }};
+  const configured = source.replace('productionEnabled = false', 'productionEnabled = ' + enabled)
+    .replace('const approvedCampaigns = [];', 'const approvedCampaigns = ' + JSON.stringify(approved) + ';');
+  vm.runInNewContext(configured, {window, document, localStorage, URL, IntersectionObserver: Observer,
+    location, history: {replaceState(...args) { rewrites.push(args); }}});
+  return {calls, scripts, cookies, panel, window, observe, rewrites, location,
     reloads: () => reloads,
     link(href) { handlers.click({target: {closest: () => ({getAttribute: () => href})}}); },
     choose(value) { handlers.choice({target: {closest: () => ({dataset: {consent: value}})}}); },
     remote(value) { choice = value; handlers.storage({key: 'chistov.analytics-consent.v1', storageArea: localStorage}); },
     restore(value) { choice = value; handlers.pageshow({persisted: true}); },
+    navigate(event, update) { Object.assign(location, update); handlers[event]({}); },
     load() { assert.equal(typeof window.ym.a, 'undefined'); assert.ok(window.ym.l > 0);
       window.ym = (...args) => calls.push(args); scripts.at(-1).onload(); }};
 }
@@ -126,7 +129,7 @@ test('unsafe context and unavailable storage fail closed', () => {
   }
 });
 
-test('attribution matrix: direct and clean internal only, no raw source in init', () => {
+test('default attribution allows exact search origins, not arbitrary fields or URLs', () => {
   const cases = [
     ['direct', {}, true],
     ['internal anchor', {hash: '#prices', referrer: origin + '/privacy.html'}, true],
@@ -134,10 +137,12 @@ test('attribution matrix: direct and clean internal only, no raw source in init'
     ['UTM with arbitrary field', {query: '?utm_campaign=synthetic&utm_content=qa-private-marker'}, false],
     ['yclid', {query: '?yclid=1234567890'}, false],
     ['organic Yandex', {referrer: 'https://yandex.ru/search/?text=qa-private-marker'}, false],
-    ['organic Google', {referrer: 'https://www.google.com/'}, false],
+    ['Yandex origin', {referrer: 'https://yandex.ru/'}, true, 'https://yandex.ru/'],
+    ['Google origin', {referrer: 'https://www.google.com/'}, true, 'https://www.google.com/'],
+    ['lookalike source', {referrer: 'https://www.google.com.example.invalid/'}, false],
     ['internal source with query', {referrer: origin + '/?utm_campaign=synthetic'}, false]
   ];
-  for (const [label, opts, permitted] of cases) {
+  for (const [label, opts, permitted, expectedReferrer = ''] of cases) {
     const h = harness(opts);
     h.choose('accepted');
     assert.equal(h.scripts.length, Number(permitted), label);
@@ -145,8 +150,39 @@ test('attribution matrix: direct and clean internal only, no raw source in init'
     h.load();
     const params = h.calls[0][2];
     assert.equal(params.url, origin + '/', label);
-    assert.equal(params.referrer, '', label);
+    assert.equal(params.referrer, expectedReferrer, label);
   }
+});
+
+test('approved UTM tuple counts only with consent and never carries an extra field', () => {
+  const approved = [['yandex', 'cpc', 'qa_catalogue']];
+  const query = '?utm_campaign=qa_catalogue&utm_medium=cpc&utm_source=yandex';
+  const h = harness({query, approved, hash: '#hero'});
+  assert.equal(h.scripts.length, 0);
+  h.choose('accepted');
+  h.load();
+  assert.equal(h.calls[0][2].url, origin + '/?utm_source=yandex&utm_medium=cpc&utm_campaign=qa_catalogue');
+  assert.equal(h.rewrites.length, 0);
+  for (const rejected of [query + '&note=qa-private-marker', query + '&yclid=1234567890',
+    query + '&utm_source=yandex', query.replace('qa_catalogue', 'qa_private'), '?utm_source=yandex']) {
+    const unsafe = harness({query: rejected, approved});
+    unsafe.choose('accepted');
+    assert.equal(unsafe.scripts.length, 0);
+    assert.equal(unsafe.location.search, rejected);
+    assert.equal(unsafe.rewrites.length, 0);
+  }
+});
+
+test('unsafe same-document navigation shuts the SDK down without altering consent or the URL', () => {
+  const h = harness({saved: 'accepted'});
+  h.load();
+  h.navigate('hashchange', {hash: '#prices'});
+  assert.equal(h.reloads(), 0);
+  h.navigate('popstate', {search: '?yclid=1234567890'});
+  assert.equal(h.calls.at(-1)[1], 'destruct');
+  assert.equal(h.reloads(), 1);
+  assert.equal(h.rewrites.length, 0);
+  assert.equal(h.location.search, '?yclid=1234567890');
 });
 
 test('reaccept after reload and emit only fixed contact goal names', () => {

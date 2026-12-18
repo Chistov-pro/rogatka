@@ -79,7 +79,9 @@ function cases(report, wanted, mode, group) {
     if (matches.length !== 1) return {case: name, passed: false};
     const r = matches[0];
     if (group === 'gate') {
-      const expected = name === 'direct' || name === 'internal' ? 1 : 0;
+      const allowedCases = report.profile === 'review-candidate'
+        ? ['direct', 'internal', 'utm', 'organic-yandex', 'organic-google'] : ['direct', 'internal'];
+      const expected = allowedCases.includes(name) ? 1 : 0;
       return {case: name, passed: r.sdkStubAttempts === expected};
     }
     const item = {case: name, startedAt: timestamp(r.startedAt), passed: r.passed === true && r.beforeConsent === 0};

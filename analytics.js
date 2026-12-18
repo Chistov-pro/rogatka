@@ -28,16 +28,40 @@
   const publicPaths = new Set(['/', '/index.html', '/privacy.html']);
   const publicAnchors = new Set(['', '#hero', '#compatibility', '#faq', '#material',
     '#mount', '#order', '#prices', '#analytics']);
+  const searchOrigins = new Set(['https://yandex.ru/', 'https://www.google.com/']);
+  const campaignKeys = ['utm_source', 'utm_medium', 'utm_campaign'];
+  // Fill with approved [source, medium, campaign] tuples in the activation review.
+  const approvedCampaigns = [];
 
-  function safePage() {
-    if (!publicPaths.has(location.pathname) || location.search ||
-        !publicAnchors.has(location.hash)) return false;
-    if (!document.referrer) return true;
+  function pageAttribution() {
+    if (!publicPaths.has(location.pathname) || !publicAnchors.has(location.hash)) return null;
+    const url = new URL(location.pathname, location.origin);
+    if (location.search) {
+      const current = new URL(url.href + location.search);
+      const params = current.searchParams;
+      const tuple = campaignKeys.map(key => params.getAll(key));
+      // The SDK may also read location itself. Reject the entire landing page
+      // if it contains unapproved fields, including yclid pending its review.
+      if ([...params].length !== campaignKeys.length || tuple.some(values => values.length !== 1) ||
+          !approvedCampaigns.some(approved => campaignKeys.every((_, i) => approved[i] === tuple[i][0]))) {
+        return null;
+      }
+      campaignKeys.forEach((key, i) => url.searchParams.set(key, tuple[i][0]));
+    }
+
+    const rawReferrer = document.referrer;
+    if (!rawReferrer) return {url: url.href, referrer: ''};
+    // Only the exact origin as supplied by the browser is safe here.
+    // Passing a scrubbed option does not hide a raw query from the SDK.
+    if (searchOrigins.has(rawReferrer)) return {url: url.href, referrer: rawReferrer};
     try {
-      const source = new URL(document.referrer);
-      return source.origin === location.origin && publicPaths.has(source.pathname) &&
-        !source.search && publicAnchors.has(source.hash);
-    } catch { return false; }
+      const source = new URL(rawReferrer);
+      if (source.origin === location.origin && publicPaths.has(source.pathname) &&
+          !source.username && !source.password && !source.search && publicAnchors.has(source.hash)) {
+        return {url: url.href, referrer: ''};
+      }
+    } catch { /* Invalid referrer. */ }
+    return null;
   }
 
   function persistedConsent() {
@@ -55,8 +79,8 @@
     }
     if (!productionEnabled || !productionOrigin) return;
     // The SDK can inspect the document independently of the init parameters.
-    // Refuse ambiguous inputs until a separately approved attribution design exists.
-    if (tag || window.ym || !safePage() || !persistedConsent()) return;
+    // Load only when the underlying document is already safe for the SDK to inspect.
+    if (tag || window.ym || !persistedConsent() || !pageAttribution()) return;
     // Install the Yandex bootstrap queue before evaluating tag.js.
     const bootstrap = function () {
       (bootstrap.a = bootstrap.a || []).push(arguments);
@@ -78,15 +102,20 @@
     };
     tag.onload = () => {
       if (tag !== script) return;
-      if (choice !== 'accepted' || !persistedConsent() || !safePage()) {
+      if (choice !== 'accepted' || !persistedConsent()) {
         stopCounter();
+        return;
+      }
+      const attribution = pageAttribution();
+      if (!attribution) {
+        stopCounter({withdrawn: false});
         return;
       }
       if (typeof window.ym !== 'function') return;
       window.ym(counter, 'init', {
         ssr: true,
-        url: location.origin + location.pathname,
-        referrer: '',
+        url: attribution.url,
+        referrer: attribution.referrer,
         clickmap: false,
         trackLinks: false,
         webvisor: false,
@@ -99,7 +128,7 @@
     document.head.append(tag);
   }
 
-  function stopCounter() {
+  function stopCounter({withdrawn = true} = {}) {
     pending.length = 0;
     if (!tag) return;
     tag.onload = null;
@@ -113,12 +142,14 @@
     } finally {
       removeAnalyticsCookies();
       // If persistence fails, a fragment blocks reactivation on the reload.
-      try {
-        if (localStorage.getItem(key) === 'accepted') {
+      if (withdrawn) {
+        try {
+          if (localStorage.getItem(key) === 'accepted') {
+            history.replaceState(null, '', location.pathname + location.search + withdrawalMarker);
+          }
+        } catch {
           history.replaceState(null, '', location.pathname + location.search + withdrawalMarker);
         }
-      } catch {
-        history.replaceState(null, '', location.pathname + location.search + withdrawalMarker);
       }
       location.reload();
     }
@@ -138,7 +169,7 @@
       mock('reachGoal', name, product);
       return true;
     }
-    if (!tag || !persistedConsent() || !safePage()) return false;
+    if (!tag || !persistedConsent() || !pageAttribution()) return false;
     if (!ready) {
       // Product views are deduplicated separately and must survive a burst of clicks.
       if (name !== 'product_view' &&
@@ -195,6 +226,10 @@
   function applyChoice() {
     observer?.disconnect();
     if (choice === 'accepted') {
+      if (tag && !pageAttribution()) {
+        stopCounter({withdrawn: false});
+        return;
+      }
       startCounter();
       if (loopback || productionEnabled) document.querySelectorAll('.price-card').forEach(card => {
         const product = modelOf(card);
@@ -239,6 +274,11 @@
     if (location.hash === withdrawalMarker) choice = 'rejected';
     applyChoice();
   });
+  function stopOnUnsafeNavigation() {
+    if (tag && !pageAttribution()) stopCounter({withdrawn: false});
+  }
+  window.addEventListener('hashchange', stopOnUnsafeNavigation);
+  window.addEventListener('popstate', stopOnUnsafeNavigation);
 
   document.addEventListener('click', event => {
     const href = event.target.closest('a[href]')?.getAttribute('href') || '';
