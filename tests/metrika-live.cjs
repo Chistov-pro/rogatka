@@ -20,6 +20,22 @@ const goals = ['product_view', 'request_offer', 'phone_click', 'telegram_click',
   'whatsapp_click', 'max_click', 'email_click'];
 const models = ['side:plastik', 'side:fanera', 'vertical:plastik', 'vertical:fanera'];
 const analyticsCookie = /^(?:_ym_[a-z0-9_]+|yandexuid|ymex)$/i;
+const yandexHost = host => /(?:^|\.)(?:yandex\.(?:ru|com)|yastatic\.net)$/.test(host);
+const reportableQueryKeys = new Set(['id', 'page-url', 'page-ref', 'site-info',
+  'browser-info', 't', 'rn', 'wmode', 'wv-type', 'force-urlencoded']);
+
+const stubSdk = `window.ym = (id, command, name, params) => {
+  const endpoint = 'https://mc.yandex.ru/watch/' + id;
+  if (command === 'init') {
+    document.cookie = '_ym_uid=synthetic; Path=/';
+    fetch(endpoint + '?page-url=' + encodeURIComponent(name.url)).catch(() => {});
+    new Image().src = 'https://mc.yandex.ru/metrika/advert.gif';
+  } else if (command === 'reachGoal') {
+    const data = new URLSearchParams({'page-url': 'goal://127.0.0.1:3019/' + name});
+    if (params) data.set('site-info', JSON.stringify(params));
+    fetch(endpoint + (params ? '/1' : ''), {method: 'POST', body: data}).catch(() => {});
+  }
+};`;
 
 function routeShape(url) {
   const parts = url.pathname.split('/');
@@ -103,12 +119,17 @@ function redirectSummary(locationHeader, from) {
 }
 
 async function main() {
-  assert.equal(process.argv[2], '--send-to-115158814');
+  const offline = process.argv[2] === '--offline';
+  assert.ok(offline || process.argv[2] === '--send-to-115158814', 'Choose --offline or --send-to-115158814');
   const diagnose = process.argv.includes('--diagnose-sdk');
+  const viewport = process.argv.includes('--mobile') ? {width: 390, height: 844} : {width: 1440, height: 900};
   const {chromium} = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath: process.env.METRIKA_CHROMIUM_PATH || undefined});
+  const startedAt = new Date().toISOString();
+  const started = process.hrtime.bigint();
   try {
-    const context = await browser.newContext({serviceWorkers: 'block'});
+    const context = await browser.newContext({serviceWorkers: 'block', viewport, offline,
+      isMobile: viewport.width === 390, hasTouch: viewport.width === 390});
     const rows = [];
     const fingerprintKey = randomBytes(32);
     const initiators = new Map();
@@ -146,21 +167,30 @@ async function main() {
       const inspection = payload + '\n' + decodeSafe(JSON.stringify(await request.allHeaders()));
       const leaked = markers.filter(marker => inspection.includes(marker));
       const permitted = allowed(url, request.method(), body);
-      const row = {phase, host: url.hostname, endpoint: routeShape(url), method: request.method(),
+      const queryKeys = [...url.searchParams.keys()];
+      const row = {phase, elapsedMs: Number((process.hrtime.bigint() - started) / 1000000n),
+        host: url.hostname, endpoint: routeShape(url), method: request.method(),
         resourceType: request.resourceType(),
         pathGroup: resourceFingerprint(url, fingerprintKey),
-        queryKeys: [...url.searchParams.keys()].filter(k => /^[a-z0-9_-]{1,32}$/i.test(k)),
+        queryKeys: queryKeys.filter(k => reportableQueryKeys.has(k)),
+        otherQueryKeyCount: queryKeys.filter(k => !reportableQueryKeys.has(k)).length,
         hasSiteInfo: /(?:^|[?&\n])site-info=/.test(payload),
         ...evidence(payload), leakedMarkers: leaked.length};
       rows.push(row);
-      if (leaked.length && (url.hostname === 'mc.yandex.ru' || permitted)) violations.push(row);
+      if (leaked.length && (yandexHost(url.hostname) || permitted)) violations.push(row);
       if (!permitted || leaked.length) {
         row.result = 'blocked';
         row.blockReason = leaked.length ? 'marker' : 'outside-allowlist';
         return route.abort();
       }
+      if (offline) {
+        row.result = url.href === sdk ? 200 : 204;
+        row.simulated = true;
+        if (url.href === sdk) return route.fulfill({contentType: 'application/javascript', body: stubSdk});
+        return route.fulfill({status: 204, headers: {'access-control-allow-origin': origin}});
+      }
       try {
-        const response = await route.fetch({maxRedirects: 0});
+        const response = await route.fetch({maxRedirects: 0, timeout: 15000});
         row.result = response.status();
         if (response.status() >= 300 && response.status() < 400) {
           row.redirect = redirectSummary(response.headers().location, url);
@@ -191,8 +221,14 @@ async function main() {
     }
     await page.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
     await peer.goto(origin + '/#hero', {waitUntil: 'domcontentloaded'});
-    const metrika = () => rows.filter(r => r.host === 'mc.yandex.ru');
+    const metrika = () => rows.filter(r => yandexHost(r.host));
     try {
+      const banner = await page.locator('#analytics-consent').boundingBox();
+      assert.ok(banner && banner.width > 0 && banner.x >= 0 && banner.y >= 0 &&
+        banner.x + banner.width <= viewport.width + 1 &&
+        banner.y + banner.height <= viewport.height + 1, 'Consent panel must fit viewport');
+      checks.bannerFitsViewport = true;
+      assert.equal(await page.locator('#analytics-consent a').getAttribute('href'), 'privacy.html#analytics');
       checks.cookiesBeforeConsent = await snapshot();
       assert.equal(checks.cookiesBeforeConsent.analytics, 0);
       assert.equal(metrika().length, 0);
@@ -205,11 +241,17 @@ async function main() {
           new URL(r.url()).pathname === '/watch/' + id && r.ok(), {timeout: 20000}),
         page.locator('[data-consent="accepted"]').click()
       ]);
-      for (const card of await page.locator('.price-card').all()) {
+      for (const product of models) {
+        const card = page.locator('.price-card').filter({has: page.locator('[data-buy="' + product + '"]')});
         await card.evaluate(el => el.scrollIntoView({block: 'center', behavior: 'instant'}));
-        await page.waitForTimeout(300);
+        const deadline = Date.now() + 4000;
+        // Wait for this card's observer and network attempt before moving the viewport.
+        while (!rows.some(row => row.phase === 'accepted' && row.goals.includes('product_view') &&
+          row.models.includes(product)) && Date.now() < deadline) await page.waitForTimeout(100);
       }
       await page.locator('[data-buy]').first().click();
+      await page.locator('#formOverlay.active').waitFor();
+      checks.offerDialogOpened = true;
       for (const [prefix, synthetic] of [
         ['tel:', 'tel:qa-phone-marker'], ['mailto:', 'mailto:qa-mail-marker@example.invalid?body=qa-message-marker'],
         ['https://t.me/', 'https://t.me/qa-message-marker'], ['https://wa.me/', 'https://wa.me/qa-phone-marker'],
@@ -227,7 +269,12 @@ async function main() {
       const firstViews = rows.filter(r => r.phase === 'accepted' && r.goals.includes('product_view'));
       checks.models = Object.fromEntries(models.map(model => [model, {
         attempts: firstViews.filter(r => r.models.includes(model)).length,
-        http2xx: firstViews.filter(r => r.models.includes(model) && ok(r)).length
+        http2xx: firstViews.filter(r => r.models.includes(model) && ok(r)).length,
+        elapsedMs: firstViews.filter(r => r.models.includes(model)).map(r => r.elapsedMs)
+      }]));
+      checks.goalNetwork = Object.fromEntries(goals.map(goal => [goal, {
+        attempts: rows.filter(r => r.phase === 'accepted' && r.goals.includes(goal)).length,
+        http2xx: rows.filter(r => r.phase === 'accepted' && r.goals.includes(goal) && ok(r)).length
       }]));
       phase = 'repeat-views';
       for (const card of await page.locator('.price-card').all()) {
@@ -267,16 +314,20 @@ async function main() {
       assert.equal(checks.cookiesWithdrawn.analytics, 0, 'Analytics cookies after withdrawal');
       assert.deepEqual(violations, [], 'Synthetic marker would have leaked');
       assert.deepEqual(missing, [], 'Goals without confirmed 2xx network evidence');
+      assert.ok(goals.filter(goal => goal !== 'product_view').every(goal =>
+        checks.goalNetwork[goal].attempts === 1 && checks.goalNetwork[goal].http2xx === 1),
+      'Expected one network attempt per contact or offer goal');
       assert.ok(Object.values(checks.models).every(x => x.attempts === 1 && x.http2xx === 1),
         'Expected one confirmed network attempt per model');
     } finally {
       const blockedBackground = rows.filter(row => row.result === 'blocked' &&
-        row.goals.length === 0 && /(?:^|\.)(?:yandex\.(?:ru|com)|yastatic\.net)$/.test(row.host));
+        row.goals.length === 0 && yandexHost(row.host));
       const sdkDiagnostics = diagnose ? blockedBackground
         .filter(row => row.host === 'mc.yandex.ru')
         .map(row => ({phase: row.phase, resourceType: row.resourceType, pathGroup: row.pathGroup,
           ...(initiators.get(row.pathGroup) || {path: row.endpoint, sources: []})})) : undefined;
-      console.log(JSON.stringify({checks, blockedBackground, sdkDiagnostics, requests: rows}, null, 2));
+      console.log(JSON.stringify({mode: offline ? 'offline-stub' : 'real-sdk', viewport, startedAt,
+        checks, blockedBackground, sdkDiagnostics, requests: rows}, null, 2));
     }
   } finally { await browser.close(); }
 }

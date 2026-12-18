@@ -24,6 +24,7 @@
   let tag = null;
   let ready = false;
   const pending = [];
+  const maxPendingContacts = 64;
   const publicPaths = new Set(['/', '/index.html', '/privacy.html']);
   const publicAnchors = new Set(['', '#hero', '#compatibility', '#faq', '#material',
     '#mount', '#order', '#prices', '#analytics']);
@@ -62,11 +63,13 @@
     };
     bootstrap.l = Date.now();
     window.ym = bootstrap;
-    tag = document.createElement('script');
+    const script = document.createElement('script');
+    tag = script;
     tag.async = true;
     tag.referrerPolicy = 'no-referrer';
     tag.src = 'https://mc.yandex.ru/metrika/tag.js?id=' + counter;
     tag.onerror = () => {
+      if (tag !== script) return;
       tag.remove();
       tag = null;
       pending.length = 0;
@@ -74,6 +77,7 @@
       if (window.ym === bootstrap) delete window.ym;
     };
     tag.onload = () => {
+      if (tag !== script) return;
       if (choice !== 'accepted' || !persistedConsent() || !safePage()) {
         stopCounter();
         return;
@@ -136,7 +140,9 @@
     }
     if (!tag || !persistedConsent() || !safePage()) return false;
     if (!ready) {
-      if (pending.length >= 64) return false;
+      // Product views are deduplicated separately and must survive a burst of clicks.
+      if (name !== 'product_view' &&
+          pending.filter(([goalName]) => goalName !== 'product_view').length >= maxPendingContacts) return false;
       pending.push([name, product]);
       return true;
     }
@@ -163,6 +169,9 @@
   }, {threshold: 0.5}) : null;
 
   function removeAnalyticsCookies() {
+    let cookies;
+    try { cookies = document.cookie.split(';'); }
+    catch { return; }
     const paths = new Set(['/']);
     let path = '';
     for (const part of location.pathname.split('/').filter(Boolean)) {
@@ -170,13 +179,15 @@
       paths.add(path);
       paths.add(path + '/');
     }
-    for (const item of document.cookie.split(';')) {
+    for (const item of cookies) {
       const name = item.split('=')[0].trim();
       if (!/^(?:_ym_[a-z0-9_]+|yandexuid|ymex)$/i.test(name)) continue;
       for (const scope of paths) {
         const expiry = name + '=; Max-Age=0; Path=' + scope;
-        document.cookie = expiry;
-        document.cookie = expiry + '; Domain=' + location.hostname;
+        try {
+          document.cookie = expiry;
+          document.cookie = expiry + '; Domain=' + location.hostname;
+        } catch { /* Cookie access must not prevent SDK shutdown. */ }
       }
     }
   }
@@ -219,6 +230,13 @@
       if (event.storageArea !== localStorage) return;
       choice = location.hash === withdrawalMarker ? 'rejected' : localStorage.getItem(key);
     } catch { return; }
+    applyChoice();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted || loopback) return;
+    // A cached document can miss a storage event while it is suspended.
+    try { choice = localStorage.getItem(key); } catch { choice = null; }
+    if (location.hash === withdrawalMarker) choice = 'rejected';
     applyChoice();
   });
 

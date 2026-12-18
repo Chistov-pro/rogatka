@@ -1,7 +1,7 @@
 // Standalone experiment, not loaded by the catalogue.
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
-const {allowed, decodeSafe, routeShape} = require('./metrika-live.cjs');
+const {allowed, decodeSafe, routeShape, evidence} = require('./metrika-live.cjs');
 
 const origin = 'http://127.0.0.1:3019';
 const id = 115158814;
@@ -15,6 +15,11 @@ const cases = [
   {name: 'yclid', pathname: '/qa-yclid', query: {yclid: clickId, note: marker}, keep: {yclid: clickId}},
   {name: 'organic-yandex', pathname: '/qa-organic-yandex', referrer: 'https://yandex.ru/'},
   {name: 'organic-google', pathname: '/qa-organic-google', referrer: 'https://www.google.com/'}
+];
+const models = ['side:plastik', 'side:fanera', 'vertical:plastik', 'vertical:fanera'];
+const frequencyCases = [
+  {name: 'product-fast', pathname: '/qa-product-fast', intervalMs: 300},
+  {name: 'product-spaced', pathname: '/qa-product-spaced', intervalMs: 2000}
 ];
 
 function probeHtml(cleanUrl, referrer) {
@@ -39,6 +44,8 @@ document.querySelector('#accept').addEventListener('click', () => {
 
 async function runCase(browser, fixture, live) {
   const startedAt = new Date().toISOString();
+  const started = process.hrtime.bigint();
+  const elapsed = () => Number((process.hrtime.bigint() - started) / 1000000n);
   const context = await browser.newContext({serviceWorkers: 'block', offline: !live});
   const rows = [];
   try {
@@ -56,31 +63,46 @@ async function runCase(browser, fixture, live) {
       if (url.href === landing.href && request.isNavigationRequest()) {
         return route.fulfill({contentType: 'text/html', body: probeHtml(clean, fixture.referrer)});
       }
+      if (url.origin === origin) return route.abort();
       const body = request.postData() || '';
       const payload = decodeSafe(request.url() + '\n' + body);
       const full = payload + '\n' + decodeSafe(JSON.stringify(await request.allHeaders()));
-      const row = {host: url.hostname, path: routeShape(url), method: request.method(),
-        forbiddenMarker: full.includes(marker), pagePath: payload.includes(fixture.pathname),
-        utmFields: Object.keys(campaign).filter(key => payload.includes(key + '=' + campaign[key])),
-        syntheticYclid: payload.includes('yclid=' + clickId),
-        searchReferrer: !!fixture.referrer && payload.includes(fixture.referrer)};
+      const readField = name => [...url.searchParams.getAll(name), ...new URLSearchParams(body).getAll(name)];
+      const pages = readField('page-url');
+      const refs = readField('page-ref');
+      let reportedUrl;
+      try { if (pages.length === 1) reportedUrl = new URL(pages[0]); } catch {}
+      const matchingPage = reportedUrl?.origin === clean.origin && reportedUrl.pathname === clean.pathname;
+      const matchingQuery = matchingPage && !reportedUrl.hash &&
+        JSON.stringify([...reportedUrl.searchParams].sort()) === JSON.stringify([...clean.searchParams].sort());
+      const row = {host: url.hostname, path: routeShape(url), method: request.method(), elapsedMs: elapsed(),
+        forbiddenMarker: full.includes(marker), pagePath: matchingPage, expectedQuery: matchingQuery,
+        utmFields: Object.keys(campaign).filter(key => reportedUrl?.searchParams.get(key) === campaign[key]),
+        syntheticYclid: reportedUrl?.searchParams.get('yclid') === clickId,
+        searchReferrer: !!fixture.referrer && refs.length === 1 && refs[0] === fixture.referrer,
+        ...(fixture.intervalMs ? evidence(payload) : {})};
       rows.push(row);
-      // This experiment only sends a visit, using the existing SDK and base watch routes.
+      // Only the frequency experiment may exercise the existing verified product route.
       if (row.forbiddenMarker || !allowed(url, request.method(), body) ||
-          (url.href !== sdk && url.pathname !== '/watch/' + id)) {
+          (url.href !== sdk && url.pathname !== '/watch/' + id &&
+            !(fixture.intervalMs && url.pathname === '/watch/' + id + '/1'))) {
         row.result = 'blocked';
         return route.abort();
       }
       if (!live) {
         row.result = 'stub';
         if (url.href === sdk) return route.fulfill({contentType: 'application/javascript',
-          body: `window.ym = (_, action, cfg) => {
+          body: `window.ym = (_, action, cfg, params) => {
             if (action === 'init') {
               const params = new URLSearchParams({'page-url': cfg.url, 'page-ref': cfg.referrer});
               new Image().src = 'https://mc.yandex.ru/watch/115158814?' + params;
+            } else if (action === 'reachGoal') {
+              const data = new URLSearchParams({'page-url': 'goal://127.0.0.1:3019/' + cfg,
+                'site-info': JSON.stringify(params)});
+              fetch('https://mc.yandex.ru/watch/115158814/1', {method: 'POST', body: data}).catch(() => {});
             }
           };`});
-        return route.fulfill({status: 204});
+        return route.fulfill({status: 204, headers: {'access-control-allow-origin': origin}});
       }
       try {
         const response = await route.fetch({maxRedirects: 0, timeout: 15000});
@@ -96,11 +118,34 @@ async function runCase(browser, fixture, live) {
     await page.goto(landing.href, {referer: fixture.referrer});
     const beforeConsent = rows.length;
     await page.locator('#accept').click();
-    await page.waitForLoadState('networkidle', {timeout: 20000}).catch(() => {});
+    const success = row => live ? row.result >= 200 && row.result < 300 : row.result === 'stub';
+    const hits = () => rows.filter(row => row.path === '/watch/' + id && success(row));
+    const deadline = Date.now() + 18000;
+    while (hits().length === 0 && Date.now() < deadline &&
+        !rows.some(row => row.path === '/metrika/tag.js' &&
+          row.result !== undefined && !success(row))) await page.waitForTimeout(100);
+    if (fixture.intervalMs) {
+      const scheduledModels = [];
+      if (beforeConsent === 0 && hits().length) {
+        for (const product of models) {
+          scheduledModels.push({product, elapsedMs: elapsed()});
+          await page.evaluate(({id, product}) => window.ym(id, 'reachGoal', 'product_view', {product}), {id, product});
+          await page.waitForTimeout(fixture.intervalMs);
+        }
+        await page.waitForTimeout(3000);
+      }
+      const modelResults = Object.fromEntries(models.map(product => {
+        const matches = rows.filter(r => r.goals.includes('product_view') && r.models.includes(product));
+        return [product, {attempts: matches.length, responses: matches.filter(success).length,
+          elapsedMs: matches.map(row => row.elapsedMs)}];
+      }));
+      const passed = beforeConsent === 0 && !rows.some(row => row.forbiddenMarker) &&
+        Object.values(modelResults).every(result => result.attempts === 1 && result.responses === 1);
+      return {case: fixture.name, startedAt, localPath: fixture.pathname, beforeConsent,
+        intervalMs: fixture.intervalMs, scheduledModels, modelResults, passed, rows};
+    }
     await page.waitForTimeout(1000);
-    const hits = rows.filter(row => row.path === '/watch/' + id &&
-      (live ? row.result >= 200 && row.result < 300 : row.result === 'stub'));
-    const wireEvidence = hits.some(row => row.pagePath &&
+    const wireEvidence = hits().some(row => row.pagePath && row.expectedQuery &&
       (fixture.name !== 'utm' || row.utmFields.length === 3) &&
       (fixture.name !== 'yclid' || row.syntheticYclid) &&
       (!fixture.referrer || row.searchReferrer));
@@ -117,7 +162,7 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.METRIKA_CHROMIUM_PATH || undefined});
   try {
     const results = [];
-    for (const fixture of cases) {
+    for (const fixture of process.argv.includes('--frequency') ? frequencyCases : cases) {
       try { results.push(await runCase(browser, fixture, live)); }
       catch { results.push({case: fixture.name, passed: false, error: 'browser-probe-failed'}); }
     }

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../analytics.js'), 'utf8');
 const origin = 'https://xn--80addhrlzphp.xn--p1ai';
 
-function harness({enabled = true, hash = '', query = '', referrer = '', storage = true, saved} = {}) {
+function harness({enabled = true, hash = '', query = '', referrer = '', storage = true, cookieAccess = true, saved} = {}) {
   const calls = [], scripts = [], handlers = {}, cookies = [];
   let choice = saved, reloads = 0, observe;
   const button = {focus() {}};
@@ -20,7 +20,7 @@ function harness({enabled = true, hash = '', query = '', referrer = '', storage 
     querySelector: selector => selector === '#analytics-consent' ? panel : {...button, addEventListener() {}},
     querySelectorAll: () => [card], createElement: () => ({remove() {}}),
     addEventListener: (_, fn) => { handlers.click = fn; },
-    get cookie() { return '_ym_uid=demo; essential=keep'; },
+    get cookie() { if (!cookieAccess) throw Error(); return '_ym_uid=demo; essential=keep'; },
     set cookie(value) { cookies.push(value); }};
   class Observer {
     constructor(cb) { observe = () => cb([{target: card, intersectionRatio: 1}]); }
@@ -37,6 +37,7 @@ function harness({enabled = true, hash = '', query = '', referrer = '', storage 
     link(href) { handlers.click({target: {closest: () => ({getAttribute: () => href})}}); },
     choose(value) { handlers.choice({target: {closest: () => ({dataset: {consent: value}})}}); },
     remote(value) { choice = value; handlers.storage({key: 'chistov.analytics-consent.v1', storageArea: localStorage}); },
+    restore(value) { choice = value; handlers.pageshow({persisted: true}); },
     load() { assert.equal(typeof window.ym.a, 'undefined'); assert.ok(window.ym.l > 0);
       window.ym = (...args) => calls.push(args); scripts.at(-1).onload(); }};
 }
@@ -76,6 +77,44 @@ test('withdrawal during download cancels init and pending events', () => {
   assert.equal(h.scripts[0].onload, null);
   assert.equal(h.calls.length, 0);
   assert.equal(h.reloads(), 1);
+});
+
+test('stale SDK callback after withdrawal cannot initialize or reload again', () => {
+  const h = harness();
+  h.choose('accepted');
+  const callback = h.scripts[0].onload;
+  h.choose('rejected');
+  callback();
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.reloads(), 1);
+});
+
+test('restoring a frozen page honours a withdrawal missed while suspended', () => {
+  const h = harness();
+  h.choose('accepted');
+  h.load();
+  h.restore('rejected');
+  assert.equal(h.calls.at(-1)[1], 'destruct');
+  assert.equal(h.reloads(), 1);
+});
+
+test('revocation still stops and reloads if the cookie API is blocked', () => {
+  const h = harness({cookieAccess: false});
+  h.choose('accepted');
+  h.load();
+  h.choose('rejected');
+  assert.equal(h.calls.at(-1)[1], 'destruct');
+  assert.equal(h.reloads(), 1);
+});
+
+test('a full pre-load contact queue does not displace a product view', () => {
+  const h = harness();
+  h.choose('accepted');
+  for (let i = 0; i < 80; i++) h.link('tel:fixture');
+  h.observe(); h.observe();
+  h.load();
+  assert.equal(h.calls.filter(x => x[2] === 'phone_click').length, 64);
+  assert.equal(h.calls.filter(x => x[2] === 'product_view').length, 1);
 });
 
 test('unsafe context and unavailable storage fail closed', () => {
