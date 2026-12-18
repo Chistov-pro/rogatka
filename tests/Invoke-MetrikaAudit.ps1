@@ -36,7 +36,7 @@ try {
     $commit = & git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Run this script from the checked-out audit branch.' }
     $startedAt = [DateTime]::UtcNow.ToString('o')
-    Invoke-AuditStep -Name unit -Extension txt -NodeArgs @('--test', 'tests/metrika.test.cjs', 'tests/metrika-network.test.cjs')
+    Invoke-AuditStep -Name unit -Extension txt -NodeArgs @('--test', 'tests/metrika.test.cjs', 'tests/metrika-network.test.cjs', 'tests/metrika-report.test.cjs')
     Invoke-AuditStep -Name desktop-offline -NodeArgs @('tests/metrika-live.cjs', '--offline', '--diagnose-sdk')
     Invoke-AuditStep -Name mobile-offline -NodeArgs @('tests/metrika-live.cjs', '--offline', '--diagnose-sdk', '--mobile')
     Invoke-AuditStep -Name attribution-gate-offline -NodeArgs @('tests/metrika-attribution.cjs')

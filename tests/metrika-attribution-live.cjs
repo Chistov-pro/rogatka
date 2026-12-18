@@ -80,7 +80,7 @@ async function runCase(browser, fixture, live) {
         utmFields: Object.keys(campaign).filter(key => reportedUrl?.searchParams.get(key) === campaign[key]),
         syntheticYclid: reportedUrl?.searchParams.get('yclid') === clickId,
         searchReferrer: !!fixture.referrer && refs.length === 1 && refs[0] === fixture.referrer,
-        ...(fixture.intervalMs ? evidence(payload) : {})};
+        ...(fixture.intervalMs ? evidence(url, body) : {})};
       rows.push(row);
       // Only the frequency experiment may exercise the existing verified product route.
       if (row.forbiddenMarker || !allowed(url, request.method(), body) ||

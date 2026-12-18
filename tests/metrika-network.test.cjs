@@ -79,9 +79,22 @@ test('diagnostic preserves route structure without recording unknown path values
   assert.equal(routeShape(new URL('https://mc.yandex.ru/watch/115158814/qa-marker')), '/watch/115158814/[redacted]');
 });
 
-test('only fixed model and goal markers are collected, including nested encoding', () => {
-  const payload = decodeSafe('site-info=%257B%2522product%2522%253A%2522side%253Aplastik%2522%257D&goal=product_view&private=%ZZ');
-  assert.deepEqual(evidence(payload), {goals: ['product_view'], models: ['side:plastik']});
+test('only the structured goal and model prove a goal hit', () => {
+  const request = new URL('https://mc.yandex.ru/watch/115158814/1');
+  const goal = { 'page-url': 'goal://127.0.0.1:3019/product_view' };
+  const product = {'site-info': JSON.stringify({product: 'side:plastik'})};
+  const form = fields => new URLSearchParams(fields).toString();
+  assert.deepEqual(evidence(request, form({...goal, ...product})),
+    {goals: ['product_view'], models: ['side:plastik']});
+  assert.deepEqual(evidence(request, form({...goal, 'site-info': '{"note":"side:plastik"}'})),
+    {goals: ['product_view'], models: []});
+  assert.deepEqual(evidence(request, form({...goal, 'page-url': 'goal://127.0.0.1/product_view_extra', ...product})),
+    {goals: [], models: []});
+  assert.deepEqual(evidence(request, form({'page-url': 'http://127.0.0.1/?note=product_view', ...product})),
+    {goals: [], models: []});
+  assert.deepEqual(evidence(new URL(request.href + '?' + form(goal)), form({...goal, ...product})),
+    {goals: [], models: []});
+  assert.equal(decodeSafe('private=%ZZ&marker=%2571%2561'), 'private=%ZZ&marker=qa');
 });
 
 test('redirect summary excludes credentials, query and fragment', () => {

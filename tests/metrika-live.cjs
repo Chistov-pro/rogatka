@@ -84,11 +84,28 @@ function initiatorSummary(initiator) {
   return {type, parserSource, frames};
 }
 
-function evidence(payload) {
-  return {
-    goals: goals.filter(goal => payload.includes(goal)),
-    models: models.filter(model => payload.includes(model))
-  };
+function readField(url, fields, name) {
+  const values = [...url.searchParams.getAll(name), ...fields.getAll(name)];
+  return values.length === 1 ? values[0] : null;
+}
+
+function evidence(url, body = '') {
+  const empty = {goals: [], models: []};
+  if (url.origin !== 'https://mc.yandex.ru' || !url.pathname.startsWith('/watch/')) return empty;
+  const fields = new URLSearchParams(body);
+  const pageUrl = readField(url, fields, 'page-url');
+  if (!pageUrl) return empty;
+  const goalMatch = /^goal:\/\/[^?#]+\/([^/?#]+)$/.exec(decodeSafe(pageUrl));
+  const goal = goalMatch?.[1];
+  if (!goals.includes(goal)) return empty;
+  const result = {goals: [goal], models: []};
+  if (goal !== 'product_view') return result;
+  const info = readField(url, fields, 'site-info');
+  try {
+    const model = JSON.parse(info)?.product;
+    if (models.includes(model)) result.models.push(model);
+  } catch { /* No model evidence if site-info is absent or ambiguous. */ }
+  return result;
 }
 
 function verifiedView(url, body) {
@@ -152,6 +169,8 @@ async function main() {
     await context.route('**/*', async route => {
       const request = route.request();
       const url = new URL(request.url());
+      const requestPhase = phase;
+      const elapsedMs = Number((process.hrtime.bigint() - started) / 1000000n);
       if (url.origin === origin) {
         if (url.pathname === '/analytics.js') {
           return route.fulfill({contentType: 'application/javascript', body: preview});
@@ -168,14 +187,14 @@ async function main() {
       const leaked = markers.filter(marker => inspection.includes(marker));
       const permitted = allowed(url, request.method(), body);
       const queryKeys = [...url.searchParams.keys()];
-      const row = {phase, elapsedMs: Number((process.hrtime.bigint() - started) / 1000000n),
+      const row = {phase: requestPhase, elapsedMs,
         host: url.hostname, endpoint: routeShape(url), method: request.method(),
         resourceType: request.resourceType(),
         pathGroup: resourceFingerprint(url, fingerprintKey),
         queryKeys: queryKeys.filter(k => reportableQueryKeys.has(k)),
         otherQueryKeyCount: queryKeys.filter(k => !reportableQueryKeys.has(k)).length,
         hasSiteInfo: /(?:^|[?&\n])site-info=/.test(payload),
-        ...evidence(payload), leakedMarkers: leaked.length};
+        ...evidence(url, body), leakedMarkers: leaked.length};
       rows.push(row);
       if (leaked.length && (yandexHost(url.hostname) || permitted)) violations.push(row);
       if (!permitted || leaked.length) {
@@ -285,11 +304,11 @@ async function main() {
       checks.repeatViewAttempts = rows.filter(r => r.phase === phase && r.goals.includes('product_view')).length;
       const missing = goals.filter(goal => !rows.some(row => row.goals.includes(goal) &&
         ok(row)));
-      const before = metrika().length;
-      phase = 'withdrawn';
       await peer.waitForFunction(() => !!document.querySelector('script[src*="mc.yandex.ru"]'));
       await page.locator('#analytics-settings').click();
-      await page.locator('[data-consent="rejected"]').click();
+      phase = 'withdrawn';
+      // Start the observation window immediately before the actual handler, after Playwright auto-waits.
+      await page.locator('[data-consent="rejected"]').evaluate(button => button.click());
       for (const tab of [page, peer]) {
         await tab.waitForFunction(k => localStorage.getItem(k) === 'rejected' &&
           !document.querySelector('script[src*="mc.yandex.ru"]'), key);
@@ -300,7 +319,7 @@ async function main() {
       checks.cookiesWithdrawn = await snapshot();
       await peer.close();
       await page.waitForTimeout(1500);
-      checks.withdrawnAttempts = metrika().length - before;
+      checks.withdrawnAttempts = metrika().filter(row => row.phase === 'withdrawn').length;
       phase = 'reaccepted';
       await page.locator('#analytics-settings').click();
       await Promise.all([
