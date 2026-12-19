@@ -55,11 +55,19 @@ const offlineSdk = `window.ym = (...args) => {
   const config = args[2];
   const params = new URLSearchParams({'page-url': config.url,
     'page-ref': config.referrer || document.referrer});
-  new Image().src = 'https://mc.yandex.ru/watch/115158814?' + params;
+  const image = new Image();
+  // Model an SDK retry independently of the redirect target.
+  image.onerror = () => {
+    params.set('rn', '1');
+    const retry = new Image();
+    retry.src = 'https://mc.yandex.ru/watch/115158814?' + params;
+  };
+  image.src = 'https://mc.yandex.ru/watch/115158814?' + params;
 };`;
 
 async function main() {
   const flag = process.argv[2];
+  const selector = process.argv[3];
   const live = flag === '--send-to-115158814';
   const report = {mode: live ? 'real-sdk' : 'offline-stub', profile: 'review-candidate',
     startedAt: new Date().toISOString(), results: []};
@@ -67,9 +75,10 @@ async function main() {
   try {
     check(!source.includes('114697939'), 'unsafe-counter-configuration');
     check(flag === undefined || live, 'invalid-arguments');
+    check(selector === undefined || selector === '--internal-only', 'invalid-arguments');
     const {chromium} = require('playwright');
     browser = await chromium.launch({executablePath: process.env.METRIKA_CHROMIUM_PATH || undefined});
-    for (const fixture of cases) {
+    for (const fixture of selector ? cases.filter(item => item.name === 'internal') : cases) {
       const result = {case: fixture.name, passed: false, sdkAttempts: 0, sdkResponses: [], hits: [],
         blockedProviderAttempts: 0, blockedMarkers: 0, routeErrors: 0, afterWithdrawalAttempts: null};
       report.results.push(result);
@@ -123,8 +132,10 @@ async function main() {
               result.sdkResponses.push('stub');
               return route.fulfill({contentType: 'application/javascript', body: offlineSdk});
             }
-            hit.status = 'stub';
-            return route.fulfill({status: 204});
+            hit.status = fixture.name === 'internal' && !url.searchParams.has('rn') ? 302 : 200;
+            if (hit.status === 302) return route.abort();
+            return route.fulfill({status: 200, contentType: 'image/gif',
+              body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')});
           }
           const record = status => { if (hit) hit.status = status; else result.sdkResponses.push(status); };
           let response;
@@ -159,8 +170,9 @@ async function main() {
           await page.waitForFunction(() => !!document.querySelector('script[src*="mc.yandex.ru"]'));
           await page.waitForLoadState('networkidle');
           check(result.sdkAttempts === 1, 'unexpected-sdk-attempt-count');
-          const successful = status => live ? status >= 200 && status < 300 : status === 'stub';
-          check(result.sdkResponses.some(successful), 'sdk-no-success-response');
+          const successful = status => Number.isInteger(status) && status >= 200 && status < 300;
+          check(result.sdkResponses.some(status => successful(status) || (!live && status === 'stub')),
+            'sdk-no-success-response');
           if (!live) check(calls.length === 1 && calls[0][0] === 115158814 && calls[0][1] === 'init' &&
             calls[0][2].url === expectedUrl && calls[0][2].referrer === expectedReferrer, 'unexpected-init-fields');
           stage = 'watch';
@@ -170,6 +182,10 @@ async function main() {
           }
           watchFailure = hits.some(hit => !hit.expectedFields) ? 'watch-fields-rejected' :
             hits.some(hit => successful(hit.status)) ? null : hits.length ? 'watch-no-success-response' : 'watch-not-sent';
+          if (!live && fixture.name === 'internal') {
+            check(hits[0]?.status === 302 && hits[1]?.status === 200 &&
+              hits[1].referrer === 'safe-browser-internal', 'stub-redirect-regression');
+          }
         } else {
           stage = 'blocked-landing';
           await page.waitForLoadState('networkidle');
