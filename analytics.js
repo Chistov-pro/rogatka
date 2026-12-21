@@ -3,7 +3,7 @@
   const key = 'chistov.analytics-consent.v1';
   const counter = 114697939;
   // Activation requires a separate reviewed change and a network audit.
-  const productionEnabled = false;
+  const productionEnabled = true;
   const productionHost = 'xn--80addhrlzphp.xn--p1ai';
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const productionOrigin = location.protocol === 'https:' &&
