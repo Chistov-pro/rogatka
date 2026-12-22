@@ -1027,6 +1027,7 @@
       <a class="btn btn-secondary" href="https://t.me/V_CHISTOV" target="_blank" rel="noreferrer noopener">Написать в Telegram</a>
     </div>
     <p class="form-after"><a href="privacy.html">Политика обработки персональных данных</a></p>
+    <p class="form-after" hidden><a id="privateQuoteLink">Отправить заявку через сайт</a></p>
   </div>
 </div>
 
@@ -1405,6 +1406,7 @@
   function openForm(key){
     var parts = key.split(':');
     quoteProduct = PRODUCTS[parts[0]][parts[1]];
+    document.getElementById('privateQuoteLink').href = 'orders.html?product=' + encodeURIComponent(key);
     quantity.value = '1';
     formSelected.textContent = quoteProduct.title + ' (' + quoteProduct.size + ' мм) — ' +
       productPriceText(quoteProduct.price) + (quoteProduct.price === null ? '' : ' / комплект');

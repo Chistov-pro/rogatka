@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS orders (
+    id Utf8 NOT NULL,
+    name Utf8 NOT NULL,
+    phone Utf8 NOT NULL,
+    product Utf8 NOT NULL,
+    quantity Uint32 NOT NULL,
+    consent_version Utf8 NOT NULL,
+    created_at Timestamp NOT NULL,
+    expires_at Timestamp NOT NULL,
+    PRIMARY KEY (id)
+) WITH (TTL = Interval("PT0S") ON expires_at);
+
+CREATE TABLE IF NOT EXISTS order_guards (
+    guard_key Utf8 NOT NULL,
+    used Uint32 NOT NULL,
+    expires_at Timestamp NOT NULL,
+    PRIMARY KEY (guard_key)
+) WITH (TTL = Interval("PT0S") ON expires_at);

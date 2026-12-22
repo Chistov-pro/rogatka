@@ -1,0 +1,109 @@
+import base64
+import json
+import os
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "function"))
+from index import handler
+from notify import notify
+
+
+class Intake(unittest.TestCase):
+    def setUp(self):
+        self.payload = {"name": "Тест Клиент", "phone": "8 (000) 000-00-01",
+                        "product": "side:plastik", "quantity": 2, "consent": True,
+                        "consent_version": "quote-v1", "website": ""}
+        self.insert = Mock(return_value="created")
+        self.notice = Mock()
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {"ORDERS_MODE": "intake"}).start()
+        patch.dict(sys.modules, {"store": types.SimpleNamespace(insert=self.insert),
+                                 "notify": types.SimpleNamespace(notify=self.notice)}).start()
+
+    def invoke(self, **overrides):
+        return handler({"httpMethod": "POST", "headers": {"Content-Type": "application/json"},
+                        "body": json.dumps(self.payload), **overrides}, None)
+
+    def test_create_normalizes_and_notifies_without_arguments(self):
+        result = self.invoke()
+        self.assertEqual(result["statusCode"], 202)
+        self.assertEqual(self.insert.call_args.args[0]["phone"], "+70000000001")
+        self.notice.assert_called_once_with()
+        self.assertNotIn("70000000001", result["body"])
+        self.assertEqual(result["headers"]["Cache-Control"], "no-store")
+
+    def test_base64_event(self):
+        encoded = base64.b64encode(json.dumps(self.payload).encode()).decode()
+        self.assertEqual(self.invoke(body=encoded, isBase64Encoded=True)["statusCode"], 202)
+
+    def test_invalid_input_never_reaches_store(self):
+        for fields in [{"consent": "true"}, {"consent_version": "old"}, {"phone": "bad"},
+                       {"quantity": True}, {"quantity": 101}, {"name": "Test <script>"},
+                       {"product": []}, {"extra": "tracking"}]:
+            with self.subTest(fields=fields), patch.dict(self.payload, fields):
+                self.assertEqual(self.invoke()["statusCode"], 400)
+        self.assertEqual(self.invoke(body='{"name":"a","name":"b"}')["statusCode"], 400)
+        self.assertEqual(self.invoke(body=" " * 4097)["statusCode"], 400)
+        self.insert.assert_not_called()
+        self.notice.assert_not_called()
+
+    def test_honeypot_duplicate_and_rate_limit(self):
+        with patch.dict(self.payload, {"website": "bot"}):
+            self.assertEqual(self.invoke()["statusCode"], 202)
+        self.insert.assert_not_called()
+        self.insert.return_value = "duplicate"
+        self.assertEqual(self.invoke()["statusCode"], 202)
+        self.insert.return_value = "limited"
+        self.assertEqual(self.invoke()["statusCode"], 429)
+        self.notice.assert_not_called()
+
+    def test_database_failure_does_not_expose_details(self):
+        self.insert.side_effect = RuntimeError("private diagnostic")
+        result = self.invoke()
+        self.assertEqual(result["statusCode"], 503)
+        self.assertNotIn("private", result["body"])
+
+    def test_intake_has_no_owner_routes(self):
+        self.assertEqual(self.invoke(httpMethod="GET")["statusCode"], 404)
+        self.assertEqual(self.invoke(httpMethod="DELETE")["statusCode"], 404)
+
+
+class Owner(unittest.TestCase):
+    def test_escape_and_separated_routes(self):
+        row = dict(id="fixture", created_at="fixture", name="<script>",
+                   phone="fixture", product="side:plastik", quantity=2)
+        remove = Mock()
+        store = types.SimpleNamespace(listing=lambda: [row], remove=remove)
+        with patch.dict(os.environ, {"ORDERS_MODE": "owner"}), patch.dict(sys.modules, {"store": store}):
+            response = handler({"httpMethod": "GET"}, None)
+            self.assertIn("&lt;script&gt;", response["body"])
+            self.assertEqual(handler({"httpMethod": "POST"}, None)["statusCode"], 404)
+            self.assertEqual(handler({"httpMethod": "DELETE", "queryStringParameters": {
+                "id": "not-an-id"}}, None)["statusCode"], 400)
+            remove.assert_not_called()
+
+    def test_notifications_disabled_without_configuration(self):
+        with (patch.dict(os.environ, {}, clear=True),
+              patch("notify.smtplib.SMTP_SSL") as smtp,
+              patch("notify.urllib.request.build_opener") as telegram):
+            notify()
+            smtp.assert_not_called()
+            telegram.assert_not_called()
+
+    def test_notifications_contain_fixed_text_only(self):
+        config = {"ORDER_TELEGRAM_TOKEN": "fixture", "ORDER_TELEGRAM_CHAT": "fixture-chat",
+                  "ORDER_SMTP_HOST": "smtp.example.invalid", "ORDER_SMTP_USER": "owner@example.invalid",
+                  "ORDER_MAIL_TO": "backup@example.invalid", "ORDER_SMTP_PASSWORD": "fixture"}
+        with (patch.dict(os.environ, config, clear=True), patch("notify.smtplib.SMTP_SSL") as smtp,
+              patch("notify.urllib.request.build_opener") as opener):
+            notify()
+            request = opener.return_value.open.call_args.args[0]
+            body = json.loads(request.data)
+            self.assertEqual(set(body), {"chat_id", "text"})
+            message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+            self.assertEqual(message.get_content().strip(), body["text"])
+            self.assertNotIn("fixture", body["text"])
