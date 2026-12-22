@@ -1401,12 +1401,14 @@
   var quantity = document.getElementById('fQuantity');
   var formTotal = document.getElementById('formTotal');
   var quoteEmail = document.getElementById('quoteEmail');
+  var privateQuoteLink = document.getElementById('privateQuoteLink');
   var quoteProduct;
+  var quoteKey;
 
   function openForm(key){
     var parts = key.split(':');
     quoteProduct = PRODUCTS[parts[0]][parts[1]];
-    document.getElementById('privateQuoteLink').href = 'orders.html?product=' + encodeURIComponent(key);
+    quoteKey = key;
     quantity.value = '1';
     formSelected.textContent = quoteProduct.title + ' (' + quoteProduct.size + ' мм) — ' +
       productPriceText(quoteProduct.price) + (quoteProduct.price === null ? '' : ' / комплект');
@@ -1442,6 +1444,13 @@
     var total = quoteProduct.price === null ? null : quoteProduct.price * count;
     var valid = quantity.validity.valid && Number.isSafeInteger(count) &&
       (total === null || Number.isSafeInteger(total));
+    var webOrderValid = valid && count >= 1 && count <= 100;
+    privateQuoteLink.setAttribute('aria-disabled', String(!webOrderValid));
+    if (webOrderValid) {
+      privateQuoteLink.href = 'orders.html?product=' + encodeURIComponent(quoteKey) + '&quantity=' + count;
+    } else {
+      privateQuoteLink.removeAttribute('href');
+    }
     quantity.setAttribute('aria-invalid', String(!valid));
     if (!valid){
       formTotal.textContent = 'Укажите целое количество комплектов.';

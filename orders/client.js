@@ -6,7 +6,12 @@
   const form = document.getElementById('private-order');
   const status = document.getElementById('order-status');
   const submit = form.querySelector('button');
-  const product = new URLSearchParams(location.search).get('product');
+  const selection = new URLSearchParams(location.search);
+  const product = selection.get('product');
+  const quantity = selection.get('quantity');
+  if (quantity && /^(?:[1-9][0-9]?|100)$/.test(quantity)) {
+    form.elements.quantity.value = quantity;
+  }
   if ([...form.elements.product.options].some(option => option.value === product)) {
     form.elements.product.value = product;
   }
