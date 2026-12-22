@@ -50,3 +50,29 @@ class Storage(unittest.TestCase):
         epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
         self.assertEqual(store.as_utc(0), epoch)
         self.assertEqual(store.as_utc(epoch.replace(tzinfo=None)), epoch)
+
+    def test_gateway_rate_limit_uses_expiring_hmac_not_raw_ip(self):
+        tx = MagicMock()
+        session = MagicMock()
+        session.transaction.return_value.__enter__.return_value = tx
+        pool = MagicMock()
+        pool.retry_operation_sync.side_effect = lambda operation: operation(session)
+        order = {"name": "Тест Клиент", "phone": "+70000000001", "product": "side:plastik",
+                 "quantity": 2, "consent_version": "quote-v1"}
+        ip = "192.0.2.15"
+
+        def execute(query, parameters, commit_tx=False):
+            self.assertFalse(commit_tx)
+            keys = parameters["$keys"].value
+            self.assertEqual(len(keys), 4)
+            self.assertNotIn(ip, repr(keys))
+            slot = next(key for key in keys if key.startswith("i:"))
+            return [types.SimpleNamespace(rows=[types.SimpleNamespace(
+                guard_key=slot, used=6, expires_at=32503680000000000)])]
+
+        tx.execute.side_effect = execute
+        with patch.object(store, "pool", return_value=pool), patch.dict(
+            os.environ, {"ORDER_GUARD_SECRET": "synthetic-only-for-the-test-suite"}
+        ):
+            self.assertEqual(store.insert(order, source_ip=ip), "limited")
+        self.assertEqual(tx.execute.call_count, 1)

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "function"))
-from index import handler
+from index import SITE_ORIGIN, handler
 from notify import notify
 
 
@@ -71,6 +71,44 @@ class Intake(unittest.TestCase):
         self.assertEqual(self.invoke(httpMethod="GET")["statusCode"], 404)
         self.assertEqual(self.invoke(httpMethod="DELETE")["statusCode"], 404)
 
+    def test_gateway_cors_and_spam_key_come_from_gateway_context(self):
+        headers = {"Content-Type": "application/json", "Origin": SITE_ORIGIN,
+                   "X-Forwarded-For": "198.51.100.77"}
+        context = {"identity": {"sourceIp": "::ffff:192.0.2.15"}}
+        with patch.dict(os.environ, {"ORDERS_MODE": "gateway"}):
+            probe = self.invoke(httpMethod="OPTIONS", headers={
+                "Origin": SITE_ORIGIN, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type"})
+            self.assertEqual(probe["statusCode"], 204)
+            self.assertEqual(probe["headers"]["Access-Control-Allow-Origin"], SITE_ORIGIN)
+            self.assertNotIn("Access-Control-Allow-Credentials", probe["headers"])
+            self.assertNotIn("Access-Control-Allow-Origin", self.invoke(httpMethod="OPTIONS", headers={
+                "Origin": SITE_ORIGIN, "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type, authorization"})["headers"])
+            for value in ["null", "https://example.invalid", SITE_ORIGIN + ".invalid", SITE_ORIGIN + "/"]:
+                response = self.invoke(headers={**headers, "Origin": value})
+                self.assertEqual(response["statusCode"], 403)
+                self.assertNotIn("Access-Control-Allow-Origin", response["headers"])
+            self.assertEqual(self.invoke(headers=headers)["statusCode"], 400)
+            malformed = self.invoke(headers=headers, requestContext=context, body='["bad"]')
+            self.assertEqual(malformed["statusCode"], 400)
+            self.assertEqual(malformed["headers"]["Access-Control-Allow-Origin"], SITE_ORIGIN)
+            self.insert.assert_not_called()
+            response = self.invoke(headers=headers, requestContext=context)
+            self.assertEqual(response["statusCode"], 202)
+            self.assertEqual(response["headers"]["Access-Control-Allow-Origin"], SITE_ORIGIN)
+            self.assertEqual(self.insert.call_args.kwargs, {"source_ip": "192.0.2.15"})
+
+    def test_malformed_gateway_envelopes_never_write(self):
+        for event in [None, [], {"httpMethod": []}, {"httpMethod": "POST", "headers": ["malformed"]},
+                      {"httpMethod": "POST", "headers": {"Origin": SITE_ORIGIN, "origin": SITE_ORIGIN}}]:
+            with self.subTest(event=event), patch.dict(os.environ, {"ORDERS_MODE": "gateway"}):
+                self.assertEqual(handler(event, None)["statusCode"], 400)
+        self.assertEqual(self.invoke(isBase64Encoded="false")["statusCode"], 400)
+        self.assertEqual(self.invoke(body="%%%%", isBase64Encoded=True)["statusCode"], 400)
+        self.assertEqual(self.invoke(body=json.dumps({**self.payload, "quantity": float("nan")}))["statusCode"], 400)
+        self.insert.assert_not_called()
+
 
 class Owner(unittest.TestCase):
     def test_escape_and_separated_routes(self):
@@ -107,3 +145,13 @@ class Owner(unittest.TestCase):
             message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
             self.assertEqual(message.get_content().strip(), body["text"])
             self.assertNotIn("fixture", body["text"])
+
+    def test_gateway_spec_exposes_only_intake_on_the_dedicated_tag(self):
+        spec = json.loads((Path(__file__).parent / "gateway.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(spec["paths"]), {"/orders"})
+        self.assertEqual(set(spec["paths"]["/orders"]), {"options", "post"})
+        for operation in spec["paths"]["/orders"].values():
+            self.assertEqual(operation["x-yc-apigateway-integration"], {
+                "type": "cloud_functions", "payload_format_version": "1.0", "tag": "gateway",
+                "function_id": "d4ea4tm2nkpg94iv80ep", "service_account_id": "aje5m07npjm2s57ifq3l"
+            })

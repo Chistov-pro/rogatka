@@ -1,0 +1,36 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "CHISTOV orders intake", "version": "1.0.0"},
+  "paths": {
+    "/orders": {
+      "options": {
+        "operationId": "ordersPreflight",
+        "responses": {"204": {"description": "Approved browser preflight"}, "403": {"description": "Denied"}},
+        "x-yc-apigateway-integration": {
+          "type": "cloud_functions",
+          "payload_format_version": "1.0",
+          "tag": "gateway",
+          "function_id": "d4ea4tm2nkpg94iv80ep",
+          "service_account_id": "aje5m07npjm2s57ifq3l"
+        }
+      },
+      "post": {
+        "operationId": "submitOrder",
+        "responses": {
+          "202": {"description": "Accepted"},
+          "400": {"description": "Invalid request"},
+          "403": {"description": "Denied"},
+          "429": {"description": "Rate limited"},
+          "503": {"description": "Temporarily unavailable"}
+        },
+        "x-yc-apigateway-integration": {
+          "type": "cloud_functions",
+          "payload_format_version": "1.0",
+          "tag": "gateway",
+          "function_id": "d4ea4tm2nkpg94iv80ep",
+          "service_account_id": "aje5m07npjm2s57ifq3l"
+        }
+      }
+    }
+  }
+}

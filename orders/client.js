@@ -1,8 +1,8 @@
 (() => {
   'use strict';
-  // Enable only after the same-origin intake gateway has been approved and tested.
-  const enabled = false;
-  if (!enabled) return;
+  // The disabled template contains no API URL. Use render_gateway_client.py after approval.
+  const endpoint = document.querySelector('meta[name="orders-api"]')?.content;
+  if (!/^https:\/\/[a-z0-9-]+\.apigw\.yandexcloud\.net\/orders$/.test(endpoint || '')) return;
   const form = document.getElementById('private-order');
   const status = document.getElementById('order-status');
   const submit = form.querySelector('button');
@@ -17,8 +17,8 @@
     submit.disabled = true;
     const data = form.elements;
     try {
-      const response = await fetch('/api/orders', {
-        method: 'POST', credentials: 'same-origin', redirect: 'error',
+      const response = await fetch(endpoint, {
+        method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           name: data.name.value, phone: data.phone.value, product: data.product.value,

@@ -48,7 +48,7 @@ def as_utc(value):
     return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=value)
 
 
-def insert(order):
+def insert(order, *, source_ip=None):
     secret = os.environ["ORDER_GUARD_SECRET"]
     if len(secret.encode()) < 32:
         raise ValueError("Invalid guard configuration")
@@ -59,6 +59,10 @@ def insert(order):
         [identity, order["product"], str(order["quantity"])]))
     phone_slot = "p:" + secret_digest(secret, identity + ":" + minute.isoformat())
     global_slot = "g:" + minute.isoformat()
+    ip_slot = "i:" + secret_digest(secret, (source_ip or "") + ":" + minute.isoformat())
+    keys = [duplicate, phone_slot, global_slot]
+    if source_ip:
+        keys.append(ip_slot)
     order_id = str(uuid4())
 
     def transaction(session):
@@ -66,13 +70,15 @@ def insert(order):
             found = rows(tx.execute(
                 "DECLARE $keys AS List<Utf8>; "
                 "SELECT guard_key, used, expires_at FROM order_guards WHERE guard_key IN $keys;",
-                {"$keys": ydb.TypedValue([duplicate, phone_slot, global_slot],
+                {"$keys": ydb.TypedValue(keys,
                                         ydb.ListType(ydb.PrimitiveType.Utf8))}))
             active = {r.guard_key: r.used for r in found
                       if as_utc(r.expires_at) > now}
             if duplicate in active:
                 return "duplicate"
             if active.get(phone_slot, 0) >= 3 or active.get(global_slot, 0) >= 40:
+                return "limited"
+            if source_ip and active.get(ip_slot, 0) >= 6:
                 return "limited"
             rows(tx.execute("""
                 DECLARE $id AS Utf8;
@@ -89,11 +95,16 @@ def insert(order):
                 DECLARE $p_used AS Uint32;
                 DECLARE $g AS Utf8;
                 DECLARE $g_used AS Uint32;
+                DECLARE $ip AS Utf8;
+                DECLARE $ip_used AS Uint32;
+                DECLARE $track_ip AS Bool;
                 DECLARE $slot_expiry AS Timestamp;
                 INSERT INTO orders (id, name, phone, product, quantity, consent_version, created_at, expires_at)
                 VALUES ($id, $name, $phone, $product, $quantity, $consent, $now, $expiry);
                 UPSERT INTO order_guards (guard_key, used, expires_at) VALUES
                 ($d, 1, $d_expiry), ($p, $p_used, $slot_expiry), ($g, $g_used, $slot_expiry);
+                UPSERT INTO order_guards (guard_key, used, expires_at)
+                SELECT $ip AS guard_key, $ip_used AS used, $slot_expiry AS expires_at WHERE $track_ip;
                 """, {"$id": order_id, "$name": order["name"], "$phone": identity,
                       "$product": order["product"],
                       "$quantity": ydb.TypedValue(order["quantity"], ydb.PrimitiveType.Uint32),
@@ -103,6 +114,8 @@ def insert(order):
                       "$p_used": ydb.TypedValue(active.get(phone_slot, 0) + 1, ydb.PrimitiveType.Uint32),
                       "$g": global_slot,
                       "$g_used": ydb.TypedValue(active.get(global_slot, 0) + 1, ydb.PrimitiveType.Uint32),
+                      "$ip": ip_slot, "$track_ip": bool(source_ip),
+                      "$ip_used": ydb.TypedValue(active.get(ip_slot, 0) + 1, ydb.PrimitiveType.Uint32),
                       "$slot_expiry": timestamp(minute + timedelta(minutes=1))}, commit_tx=True))
             return "created"
 

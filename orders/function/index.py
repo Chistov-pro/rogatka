@@ -1,5 +1,6 @@
 import base64
 import html
+import ipaddress
 import json
 import os
 import re
@@ -8,6 +9,7 @@ from uuid import UUID
 
 PRODUCTS = {"side:plastik", "side:fanera", "vertical:plastik", "vertical:fanera"}
 CONSENT = "quote-v1"
+SITE_ORIGIN = "https://xn--80addhrlzphp.xn--p1ai"
 
 
 def reply(status, body, content_type="application/json; charset=utf-8"):
@@ -18,14 +20,31 @@ def reply(status, body, content_type="application/json; charset=utf-8"):
     }, "body": json.dumps(body, ensure_ascii=False) if isinstance(body, dict) else body}
 
 
+def request_headers(event):
+    source = event.get("headers")
+    if source is None:
+        return {}
+    if type(source) is not dict:
+        raise ValueError
+    result = {}
+    for key, value in source.items():
+        if not isinstance(key, str) or not isinstance(value, str) or key.lower() in result:
+            raise ValueError
+        result[key.lower()] = value
+    return result
+
+
 def parse(event):
-    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    headers = request_headers(event)
     if str(headers.get("content-type", "")).split(";")[0].strip().lower() != "application/json":
         raise ValueError
     body = event.get("body")
     if not isinstance(body, str) or len(body) > 4096:
         raise ValueError
-    if event.get("isBase64Encoded"):
+    encoded = event.get("isBase64Encoded", False)
+    if type(encoded) is not bool:
+        raise ValueError
+    if encoded:
         body = base64.b64decode(body, validate=True).decode("utf-8")
     if len(body.encode()) > 2048:
         raise ValueError
@@ -36,7 +55,10 @@ def parse(event):
             raise ValueError
         return result
 
-    payload = json.loads(body, object_pairs_hook=unique_pairs)
+    def reject_constant(_):
+        raise ValueError
+
+    payload = json.loads(body, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
     if not isinstance(payload, dict) or set(payload) != {
         "name", "phone", "product", "quantity", "consent", "consent_version", "website"
     }:
@@ -84,41 +106,90 @@ def handler(event, context):
     # IAM invocation at the Cloud Functions boundary is mandatory in both modes.
     # The gateway may route to intake only. Never publish the owner deployment.
     mode = os.environ.get("ORDERS_MODE", "")
+    if type(event) is not dict:
+        return reply(400, {"error": "invalid_request"})
     method = event.get("httpMethod")
-    if mode == "intake" and method == "POST":
+    if not isinstance(method, str):
+        return reply(400, {"error": "invalid_request"})
+    source_ip = None
+    if mode == "gateway":
         try:
-            payload = parse(event)
-            if not isinstance(payload["website"], str):
-                raise ValueError
-            if payload["website"]:
-                return reply(202, {"accepted": True})
-            order = validate(payload)
-        except (ValueError, RecursionError):
+            headers = request_headers(event)
+        except ValueError:
             return reply(400, {"error": "invalid_request"})
+        if headers.get("origin") != SITE_ORIGIN:
+            return reply(403, {"error": "origin_denied"})
+        if method == "OPTIONS":
+            requested = {name.strip().lower() for name in
+                         headers.get("access-control-request-headers", "").split(",")}
+            if headers.get("access-control-request-method") != "POST" or requested != {"content-type"}:
+                return reply(403, {"error": "preflight_denied"})
+            result = with_cors(reply(204, ""))
+            result["headers"].update({"Access-Control-Allow-Methods": "POST, OPTIONS",
+                                      "Access-Control-Allow-Headers": "Content-Type",
+                                      "Access-Control-Max-Age": "300"})
+            return result
+        if method != "POST":
+            return reply(404, {"error": "not_found"})
         try:
-            from store import insert
-            result = insert(order)
-            if result == "limited":
-                return reply(429, {"error": "try_later"})
-            if result == "created":
-                from notify import notify
-                notify()
-            return reply(202, {"accepted": True})
-        except Exception:
-            # Do not log request data, driver exceptions or credentials.
-            return reply(503, {"error": "unavailable"})
+            raw_ip = event["requestContext"]["identity"]["sourceIp"]
+            if not isinstance(raw_ip, str) or "%" in raw_ip:
+                raise ValueError
+            address = ipaddress.ip_address(raw_ip)
+            source_ip = str(getattr(address, "ipv4_mapped", None) or address)
+        except (ValueError, KeyError, TypeError):
+            return with_cors(reply(400, {"error": "invalid_request"}))
+    if mode in {"intake", "gateway"} and method == "POST":
+        result = intake(event, source_ip)
+        return with_cors(result) if mode == "gateway" else result
     if mode == "owner" and method in {"GET", "DELETE"}:
-        try:
-            from store import listing, remove
-            if method == "GET":
-                return reply(200, dashboard(listing()), "text/html; charset=utf-8")
-            value = (event.get("queryStringParameters") or {}).get("id", "")
-            try:
-                order_id = str(UUID(value))
-            except (ValueError, TypeError, AttributeError):
-                return reply(400, {"error": "invalid_id"})
-            remove(order_id)
-            return reply(204, "")
-        except Exception:
-            return reply(503, {"error": "unavailable"})
+        return owner(event, method)
     return reply(404, {"error": "not_found"})
+
+
+def with_cors(result):
+    result["headers"].update({"Access-Control-Allow-Origin": SITE_ORIGIN,
+                              "Vary": "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"})
+    return result
+
+
+def intake(event, source_ip):
+    try:
+        payload = parse(event)
+        if not isinstance(payload["website"], str):
+            raise ValueError
+        if payload["website"]:
+            return reply(202, {"accepted": True})
+        order = validate(payload)
+    except (ValueError, RecursionError):
+        return reply(400, {"error": "invalid_request"})
+    try:
+        from store import insert
+        result = insert(order, source_ip=source_ip) if source_ip else insert(order)
+        if result == "limited":
+            return reply(429, {"error": "try_later"})
+        if result == "created":
+            from notify import notify
+            notify()
+        return reply(202, {"accepted": True})
+    except Exception:
+        # Do not log request data, driver exceptions or credentials.
+        return reply(503, {"error": "unavailable"})
+
+
+def owner(event, method):
+    try:
+        from store import listing, remove
+        if method == "GET":
+            return reply(200, dashboard(listing()), "text/html; charset=utf-8")
+        params = event.get("queryStringParameters")
+        if not isinstance(params, dict):
+            return reply(400, {"error": "invalid_id"})
+        try:
+            order_id = str(UUID(params.get("id")))
+        except (ValueError, TypeError, AttributeError):
+            return reply(400, {"error": "invalid_id"})
+        remove(order_id)
+        return reply(204, "")
+    except Exception:
+        return reply(503, {"error": "unavailable"})
