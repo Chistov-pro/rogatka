@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import sys
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "function"))
 from index import SITE_ORIGIN, handler
+from diagnostics import StorageFailure
 from notify import notify
 
 
@@ -63,9 +65,26 @@ class Intake(unittest.TestCase):
 
     def test_database_failure_does_not_expose_details(self):
         self.insert.side_effect = RuntimeError("private diagnostic")
-        result = self.invoke()
+        stdout = io.StringIO()
+        with patch("sys.stdout", stdout):
+            result = self.invoke()
         self.assertEqual(result["statusCode"], 503)
         self.assertNotIn("private", result["body"])
+        self.assertNotIn("private", stdout.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue())["incident"], result["headers"]["X-Order-Incident"])
+
+    def test_storage_stage_is_logged_but_notification_failure_after_commit_is_accepted(self):
+        stdout = io.StringIO()
+        with patch("sys.stdout", stdout):
+            self.insert.side_effect = StorageFailure("config", "missing_guard_secret")
+            self.assertEqual(self.invoke()["statusCode"], 503)
+            self.insert.side_effect = None
+            self.notice.side_effect = RuntimeError("secret notification error")
+            self.assertEqual(self.invoke()["statusCode"], 202)
+        rows = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual([(row["stage"], row["code"]) for row in rows],
+                         [("config", "missing_guard_secret"), ("notification", "unexpected_failure")])
+        self.assertNotIn("secret notification error", stdout.getvalue())
 
     def test_intake_has_no_owner_routes(self):
         self.assertEqual(self.invoke(httpMethod="GET")["statusCode"], 404)

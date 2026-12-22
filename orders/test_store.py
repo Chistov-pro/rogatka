@@ -76,3 +76,36 @@ class Storage(unittest.TestCase):
         ):
             self.assertEqual(store.insert(order, source_ip=ip), "limited")
         self.assertEqual(tx.execute.call_count, 1)
+
+    def test_gateway_writes_four_guards_in_a_single_values_upsert(self):
+        tx = MagicMock()
+        session = MagicMock()
+        session.transaction.return_value.__enter__.return_value = tx
+        pool = MagicMock()
+        pool.retry_operation_sync.side_effect = lambda operation: operation(session)
+        order = {"name": "Тест Клиент", "phone": "+70000000001", "product": "side:plastik",
+                 "quantity": 2, "consent_version": "quote-v1"}
+        ip = "192.0.2.15"
+
+        def execute(query, parameters, commit_tx=False):
+            ydb.convert.query_parameters_to_pb(parameters)
+            if not commit_tx:
+                self.assertEqual(len(parameters["$keys"].value), 4)
+                return []
+            self.assertEqual(query.count("UPSERT INTO order_guards"), 1)
+            self.assertIn("($ip, $ip_used, $slot_expiry)", query)
+            self.assertTrue(parameters["$ip"].startswith("i:"))
+            self.assertNotIn(ip, repr(parameters))
+            return []
+
+        tx.execute.side_effect = execute
+        with patch.object(store, "pool", return_value=pool), patch.dict(
+            os.environ, {"ORDER_GUARD_SECRET": "synthetic-only-for-the-test-suite"}
+        ):
+            self.assertEqual(store.insert(order, source_ip=ip), "created")
+            tx.execute.side_effect = [[], ydb.issues.BadRequest("private operation details")]
+            with self.assertRaises(store.StorageFailure) as failure:
+                store.insert(order, source_ip=ip)
+        self.assertEqual(failure.exception.stage, "write_order_and_guards")
+        self.assertEqual(failure.exception.code, "bad_query")
+        self.assertNotIn("private", str(failure.exception))

@@ -87,6 +87,78 @@ honeypot, ограничения на телефон и общий поток, �
 
 ## API Gateway для GitHub Pages
 
+### Обновление версии после 503
+
+На версии `d4eeiefnbgmgci1fbrvm` preflight в шлюзе
+`d5d143a11v4pr048mcs7` проходит, а POST возвращает 503 без записи.
+OPTIONS не использует YDB. При невалидном или отсутствующем доверенном
+`sourceIp` код вернул бы 400. В проблемной версии путь POST содержал
+отдельный условный UPSERT для IP в ту же таблицу ограничений. Он заменён
+одним параметризованным UPSERT VALUES с тремя либо четырьмя строками.
+Запись заявки и всех счётчиков по-прежнему фиксируется одним commit
+SerializableReadWrite. Лимиты и дедупликация сохраняются.
+
+Точный ответ YDB для старой версии неизвестен: прежний обработчик
+скрывал его. Скрипт проверяет привязку `ORDER_GUARD_SECRET` до создания
+версии. Метка `X-Order-Incident` на 503 соответствует полю `incident`
+в записи `orders_intake_failure` в логах функции. Запись показывает только
+этап и код из закрытых списков. В ней нет тела заявки, IP, значений
+настроек или текста исключений SDK.
+
+Из корня актуального PR в PowerShell с авторизованным `yc`:
+
+```powershell
+.\orders\deploy-gateway-fix.ps1 -Apply
+```
+
+Скрипт копирует настройки стандартной версии, использует уже собранный
+ZIP, создаёт версию закрытой функции и перемещает только её тег
+`gateway`. Спецификация шлюза, сайт и таблицы не меняются. Запуск
+останавливается, если тег уже сменился, профиль не совпал или отсутствует
+утверждённая привязка. Если в предыдущей версии нет ссылки на Lockbox,
+передайте существующие **идентификаторы** секрета, его версии и ключа,
+без значения секрета:
+
+```powershell
+.\orders\deploy-gateway-fix.ps1 -Apply -GuardSecretId '<SECRET_ID>' -GuardSecretVersionId '<VERSION_ID>' -GuardSecretKey '<KEY>'
+```
+
+Не ротировать ранее используемый секрет для дедупликации без отдельной
+причины. Рабочему сервисному аккаунту функции нужны права чтения данного
+секрета и записи в YDB. Скрипт не выдаёт прав. Если профиль не стандартный,
+в консоли создайте закрытую версию с теми же настройками из нового ZIP и
+переместите тег `gateway` после её готовности. Не включайте публичность.
+
+После обновления отправьте заявку с синтетическими данными и повторите
+её в пределах 10 минут. Используйте новый тестовый номер из синтетического
+диапазона, чтобы не спутать проверку с предыдущим успешным прогоном.
+Ожидаются два 202 и одна новая запись. При 503 найдите код по
+`X-Order-Incident`: `config` указывает на переменные и Lockbox,
+`connect` — на соединение/IAM, `read_guards` или
+`write_order_and_guards` с `bad_query` / `schema_error` — на YQL или
+схему, `permission_denied` — на права. Если ответ без метки, проверьте
+версию тега и логи платформы.
+
+```powershell
+# Проверка POST после обновления. Адрес берётся из конфигурации существующего шлюза.
+$gateway = (yc serverless api-gateway get --id d5d143a11v4pr048mcs7 --format json | ConvertFrom-Json).domain
+if ($gateway -notmatch '^[a-z0-9-]+\.apigw\.yandexcloud\.net$') { throw 'Unexpected Gateway domain' }
+$body = '{"name":"Test Client","phone":"+70000000091","product":"side:plastik","quantity":2,"consent":true,"consent_version":"quote-v1","website":""}'
+1..2 | ForEach-Object {
+  $body | curl.exe --silent --show-error --output NUL --write-out 'HTTP %{http_code} incident %{header{x-order-incident}}\n' --request POST --header 'Origin: https://xn--80addhrlzphp.xn--p1ai' --header 'Content-Type: application/json' --data-binary '@-' "https://$gateway/orders"
+}
+```
+
+Для отката только тега:
+
+```powershell
+yc serverless function version set-tag --id d4eeiefnbgmgci1fbrvm --tag gateway --format json | Out-Null
+```
+
+Этот откат возвращает прежнее поведение (включая известный 503), а не
+исправляет его. Не переключайте публичный маршрут на режим intake,
+где отсутствуют проверки gateway.
+
 Шлюз получает собственный HTTPS-адрес `https://<gateway>.apigw.yandexcloud.net/orders`.
 DNS каталога остаётся прежним. OpenAPI-спецификация `orders/gateway.json`
 открывает только OPTIONS и POST к закрытой функции `d4ea4tm2nkpg94iv80ep`

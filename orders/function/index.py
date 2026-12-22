@@ -7,6 +7,8 @@ import re
 import unicodedata
 from uuid import UUID
 
+from diagnostics import StorageFailure, report
+
 PRODUCTS = {"side:plastik", "side:fanera", "vertical:plastik", "vertical:fanera"}
 CONSENT = "quote-v1"
 SITE_ORIGIN = "https://xn--80addhrlzphp.xn--p1ai"
@@ -166,15 +168,25 @@ def intake(event, source_ip):
     try:
         from store import insert
         result = insert(order, source_ip=source_ip) if source_ip else insert(order)
-        if result == "limited":
-            return reply(429, {"error": "try_later"})
-        if result == "created":
+    except StorageFailure as error:
+        return unavailable(error.stage, error.code)
+    except Exception:
+        return unavailable("intake", "unexpected_failure")
+    if result == "limited":
+        return reply(429, {"error": "try_later"})
+    if result == "created":
+        try:
             from notify import notify
             notify()
-        return reply(202, {"accepted": True})
-    except Exception:
-        # Do not log request data, driver exceptions or credentials.
-        return reply(503, {"error": "unavailable"})
+        except Exception:
+            report("notification", "unexpected_failure")
+    return reply(202, {"accepted": True})
+
+
+def unavailable(stage, code):
+    result = reply(503, {"error": "unavailable"})
+    result["headers"]["X-Order-Incident"] = report(stage, code)
+    return result
 
 
 def owner(event, method):
