@@ -3,13 +3,16 @@ param(
     [Parameter(Mandatory = $true)][switch]$Apply,
     [string]$GuardSecretId,
     [string]$GuardSecretVersionId,
-    [string]$GuardSecretKey
+    [string]$GuardSecretKey,
+    [ValidatePattern('^[a-z0-9]+$')][string]$PreviousVersionId = 'd4eeiefnbgmgci1fbrvm',
+    [ValidatePattern('^[a-z0-9]+$')][string]$NotificationSecretId,
+    [ValidatePattern('^[a-z0-9]+$')][string]$NotificationVersionId
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $functionId = 'd4ea4tm2nkpg94iv80ep'
-$previousId = 'd4eeiefnbgmgci1fbrvm'
+$previousId = $PreviousVersionId
 $zip = Join-Path $PSScriptRoot 'dist/chistov-orders-function.zip'
 if (-not $Apply -or -not (Test-Path -LiteralPath $zip -PathType Leaf)) {
     throw 'Pass -Apply and use the updated repository ZIP.'
@@ -50,6 +53,21 @@ if (@($secretRefs | Where-Object { $_.environment_variable -eq 'ORDER_GUARD_SECR
     throw 'Missing ORDER_GUARD_SECRET Lockbox reference. Use the GuardSecret reference parameters.'
 }
 
+if ($NotificationSecretId -or $NotificationVersionId) {
+    if (-not ($NotificationSecretId -and $NotificationVersionId)) {
+        throw 'Supply both notification Lockbox reference IDs.'
+    }
+    $notificationKeys = @('ORDER_TELEGRAM_TOKEN', 'ORDER_TELEGRAM_CHAT', 'ORDER_SMTP_HOST',
+        'ORDER_SMTP_USER', 'ORDER_SMTP_PASSWORD', 'ORDER_MAIL_TO')
+    $secretRefs = @($secretRefs | Where-Object { $notificationKeys -notcontains $_.environment_variable })
+    foreach ($key in $notificationKeys) {
+        $secretRefs += [pscustomobject]@{
+            id = $NotificationSecretId; version_id = $NotificationVersionId; key = $key
+            environment_variable = $key
+        }
+    }
+}
+
 $envNames = @('ORDERS_MODE', 'YDB_CONNECTION', 'ORDER_SMTP_HOST', 'ORDER_SMTP_USER',
     'ORDER_MAIL_TO', 'ORDER_TELEGRAM_CHAT')
 $references = @($secretRefs | ForEach-Object { $_.environment_variable })
@@ -80,6 +98,10 @@ $create = @('serverless', 'function', 'version', 'create', '--function-id', $fun
 $new = Read-YcJson ($create + $settings)
 if ($new.id -notmatch '^[a-z0-9]+$' -or $new.function_id -ne $functionId) {
     throw 'Could not verify created version. Gateway tag was not moved.'
+}
+$beforeSwitch = Read-YcJson @('serverless', 'function', 'version', 'get', '--id', $previousId)
+if ($beforeSwitch.tags -notcontains 'gateway') {
+    throw 'Gateway tag changed since the initial check. The new version was left untagged.'
 }
 Write-Host "Setting gateway tag on $($new.id)"
 & $yc serverless function version set-tag --id $new.id --tag gateway --format json 1>$null 2>$null
