@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="orders-api" content="https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net/orders">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net/orders; form-action 'none'; base-uri 'none'">
+  <link rel="stylesheet" href="legal.css">
+  <script src="orders/client.js" defer></script>
+  <title>Заявка на предложение — ЧИСТОВ</title>
+</head>
+<body>
+  <main>
+    <p><a href="index.html#prices">Вернуться в каталог</a></p>
+    <h1>Запрос коммерческого предложения</h1>
+    <p id="order-status" role="status">Приём заявок через сайт пока выключен.</p>
+    <form id="private-order" hidden>
+      <p><label>Имя <input name="name" autocomplete="given-name" minlength="2" maxlength="80" required></label></p>
+      <p><label>Телефон <input type="tel" name="phone" autocomplete="tel" maxlength="32" required></label></p>
+      <p><label>Товар
+        <select name="product" required>
+          <option value="side:plastik">Боковое крепление, PETG</option>
+          <option value="side:fanera">Боковое крепление, фанера</option>
+          <option value="vertical:plastik">Вертикальное крепление, PETG</option>
+          <option value="vertical:fanera">Вертикальное крепление, фанера</option>
+        </select>
+      </label></p>
+      <p><label>Количество комплектов <input type="number" name="quantity" value="1" min="1" max="100" step="1" required></label></p>
+      <p hidden><label>Веб-сайт <input name="website" tabindex="-1" autocomplete="off"></label></p>
+      <p><label><input type="checkbox" name="consent" required>
+        Даю отдельное согласие на обработку персональных данных для ответа на заявку.</label>
+        <a href="orders-consent.html" target="_blank" rel="noopener noreferrer">Текст согласия</a></p>
+      <button type="submit" disabled>Отправить заявку</button>
+    </form>
+  </main>
+</body>
+</html>
