@@ -1,5 +1,4 @@
 import base64
-import html
 import ipaddress
 import json
 import os
@@ -7,6 +6,7 @@ import re
 import unicodedata
 from uuid import UUID
 
+from dashboard import CSP as DASHBOARD_CSP, dashboard
 from diagnostics import StorageFailure, report
 
 PRODUCTS = {"side:plastik", "side:fanera", "vertical:plastik", "vertical:fanera"}
@@ -92,16 +92,6 @@ def validate(payload):
     if not isinstance(product, str) or product not in PRODUCTS or type(quantity) is not int or not 1 <= quantity <= 100:
         raise ValueError
     return {"name": name, "phone": number, "product": product, "quantity": quantity, "consent_version": CONSENT}
-
-
-def dashboard(order_rows):
-    cells = "".join("<tr>" + "".join("<td>" + html.escape(str(row[field])) + "</td>"
-                                  for field in ("id", "created_at", "name", "phone", "product", "quantity"))
-                    + "</tr>" for row in order_rows)
-    return ("<!doctype html><html lang='ru'><meta charset='utf-8'><title>Заявки мастерской</title>"
-            "<h1>Заявки мастерской</h1><p>До 100 последних действующих заявок.</p><table>"
-            "<thead><tr><th>ID</th><th>Дата UTC</th><th>Имя</th><th>Телефон</th>"
-            "<th>Товар</th><th>Количество</th></tr></thead><tbody>" + cells + "</tbody></table></html>")
 
 
 def handler(event, context):
@@ -193,7 +183,9 @@ def owner(event, method):
     try:
         from store import listing, remove
         if method == "GET":
-            return reply(200, dashboard(listing()), "text/html; charset=utf-8")
+            result = reply(200, dashboard(listing()), "text/html; charset=utf-8")
+            result["headers"]["Content-Security-Policy"] = DASHBOARD_CSP
+            return result
         params = event.get("queryStringParameters")
         if not isinstance(params, dict):
             return reply(400, {"error": "invalid_id"})
@@ -204,4 +196,8 @@ def owner(event, method):
         remove(order_id)
         return reply(204, "")
     except Exception:
+        if method == "GET":
+            result = reply(503, dashboard(failed=True), "text/html; charset=utf-8")
+            result["headers"]["Content-Security-Policy"] = DASHBOARD_CSP
+            return result
         return reply(503, {"error": "unavailable"})

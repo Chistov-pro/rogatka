@@ -4,7 +4,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
-FILES = ("index.py", "store.py", "notify.py", "diagnostics.py", "requirements.txt")
+FILES = ("index.py", "store.py", "notify.py", "diagnostics.py", "dashboard.py", "requirements.txt")
 
 
 def main():
