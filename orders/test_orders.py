@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "function"))
 from index import SITE_ORIGIN, handler
 from diagnostics import StorageFailure
 from notify import notify
+from check_notification_config import CHANNELS, channel_status
 
 
 class Intake(unittest.TestCase):
@@ -89,6 +90,16 @@ class Intake(unittest.TestCase):
     def test_intake_has_no_owner_routes(self):
         self.assertEqual(self.invoke(httpMethod="GET")["statusCode"], 404)
         self.assertEqual(self.invoke(httpMethod="DELETE")["statusCode"], 404)
+
+    def test_duplicate_gateway_request_does_not_send_second_notification(self):
+        headers = {"Content-Type": "application/json", "Origin": SITE_ORIGIN}
+        context = {"identity": {"sourceIp": "192.0.2.15"}}
+        self.insert.side_effect = ("created", "duplicate")
+        with patch.dict(os.environ, {"ORDERS_MODE": "gateway"}):
+            for _ in range(2):
+                response = self.invoke(headers=headers, requestContext=context)
+                self.assertEqual(response["statusCode"], 202)
+        self.notice.assert_called_once_with()
 
     def test_gateway_cors_and_spam_key_come_from_gateway_context(self):
         headers = {"Content-Type": "application/json", "Origin": SITE_ORIGIN,
@@ -174,3 +185,19 @@ class Owner(unittest.TestCase):
                 "type": "cloud_functions", "payload_format_version": "1.0", "tag": "gateway",
                 "function_id": "d4ea4tm2nkpg94iv80ep", "service_account_id": "aje5m07npjm2s57ifq3l"
             })
+
+
+class NotificationConfiguration(unittest.TestCase):
+    def test_metadata_status_requires_pinned_secret_reference(self):
+        token, chat = CHANNELS["telegram"]
+        ref = {"environment_variable": token, "id": "test", "version_id": "test", "key": "test"}
+        version = {"environment": {chat: "test"}, "secrets": [ref]}
+        self.assertEqual(channel_status(version, (token, chat)), "configured")
+        self.assertEqual(channel_status({}, (token, chat)), "disabled")
+        self.assertEqual(channel_status({"secrets": [ref]}, (token, chat)), "incomplete")
+        for invalid in (
+            {**version, "environment": {token: "test", chat: "test"}},
+            {**version, "secrets": [ref, ref]},
+            {**version, "secrets": [{**ref, "version_id": ""}]},
+        ):
+            self.assertEqual(channel_status(invalid, (token, chat)), "review_secret_binding")
