@@ -1,8 +1,7 @@
 (() => {
   'use strict';
-  // The disabled template contains no API URL. Use render_gateway_client.py after approval.
-  const endpoint = document.querySelector('meta[name="orders-api"]')?.content;
-  if (!/^https:\/\/[a-z0-9-]+\.apigw\.yandexcloud\.net\/orders$/.test(endpoint || '')) return;
+  const endpoint = 'https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net/orders';
+  if (document.querySelector('meta[name="orders-api"]')?.content !== endpoint) return;
   const form = document.getElementById('private-order');
   const status = document.getElementById('order-status');
   const submit = form.querySelector('button');
@@ -31,6 +30,10 @@
           consent: data.consent.checked, consent_version: 'quote-v1'
         })
       });
+      if (response.status === 503) {
+        status.textContent = 'Сервис приёма заявок временно недоступен. Попробуйте позже. Заполненные поля сохранены.';
+        return;
+      }
       if (response.status !== 202) {
         status.textContent = response.status === 429 ? 'Повторите попытку позже.' :
           'Заявка не принята. Проверьте поля и попробуйте снова.';

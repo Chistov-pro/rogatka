@@ -169,9 +169,9 @@ ZIP, создаёт версию закрытой функции и переме
 версию тега и логи платформы.
 
 ```powershell
-# Проверка POST после обновления. Адрес берётся из конфигурации существующего шлюза.
+# Только после отдельного согласования живого теста с владельцем.
 $gateway = (yc serverless api-gateway get --id d5d143a11v4pr048mcs7 --format json | ConvertFrom-Json).domain
-if ($gateway -notmatch '^[a-z0-9-]+\.apigw\.yandexcloud\.net$') { throw 'Unexpected Gateway domain' }
+if ($gateway -cne 'd5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net') { throw 'Unexpected Gateway domain' }
 $body = '{"name":"Test Client","phone":"+70000000091","product":"side:plastik","quantity":2,"consent":true,"consent_version":"quote-v1","website":""}'
 1..2 | ForEach-Object {
   $body | curl.exe --silent --show-error --output NUL --write-out 'HTTP %{http_code} incident %{header{x-order-incident}}\n' --request POST --header 'Origin: https://xn--80addhrlzphp.xn--p1ai' --header 'Content-Type: application/json' --data-binary '@-' "https://$gateway/orders"
@@ -188,7 +188,7 @@ yc serverless function version set-tag --id d4eeiefnbgmgci1fbrvm --tag gateway -
 исправляет его. Не переключайте публичный маршрут на режим intake,
 где отсутствуют проверки gateway.
 
-Шлюз получает собственный HTTPS-адрес `https://<gateway>.apigw.yandexcloud.net/orders`.
+Шлюз получает собственный HTTPS-адрес `https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net/orders`.
 DNS каталога остаётся прежним. OpenAPI-спецификация `orders/gateway.json`
 открывает только OPTIONS и POST к закрытой функции `d4ea4tm2nkpg94iv80ep`
 через SA `aje5m07npjm2s57ifq3l`. Доступ к кабинету владельца не предусмотрен.
@@ -234,7 +234,7 @@ HTTP-клиентов. Лимиты записи не ограничивают �
 4. С полученным адресом проверить preflight (204 и ровно один ACAO):
 
    ```sh
-   curl -i -X OPTIONS 'https://<GATEWAY>.apigw.yandexcloud.net/orders' \
+   curl -i -X OPTIONS 'https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net/orders' \
      -H 'Origin: https://xn--80addhrlzphp.xn--p1ai' \
      -H 'Access-Control-Request-Method: POST' \
      -H 'Access-Control-Request-Headers: content-type'
@@ -249,7 +249,7 @@ HTTP-клиентов. Лимиты записи не ограничивают �
    на форму только отдельным согласованным коммитом:
 
    ```sh
-   python orders/render_gateway_client.py https://<GATEWAY>.apigw.yandexcloud.net ../orders-release.html
+   python orders/render_gateway_client.py https://d5d143a11v4pr048mcs7.sive1a5y.apigw.yandexcloud.net ../orders-release.html
    ```
 
    Сборщик задаёт точный адрес в настройке страницы и в CSP `connect-src`,
